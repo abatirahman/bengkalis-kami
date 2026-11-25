@@ -1,0 +1,536 @@
+"""database.py - Lapisan data & model OOP aplikasi "Bengkalis Kami".
+
+Skema mengikuti rancangan database (phpMyAdmin):
+    admin(id, username, password, nama_lengkap, status)
+    konten(id, judul, deskripsi, gambar)
+    sejarah(konten_id, tahun_peristiwa)
+    makanan_khas(konten_id, bahan_utama)
+    pakaian_adat(konten_id, daerah_asal)
+    kesenian(konten_id, jenis_kesenian, path_video)
+    tradisi(konten_id, waktu_pelaksanaan)
+
+Koneksi menggunakan MySQL/MariaDB (mysql-connector-python).
+"""
+import hashlib
+import os
+import secrets
+import shutil
+import subprocess
+import sys
+import webbrowser
+
+import mysql.connector
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+MEDIA_DIR = os.path.join(BASE_DIR, "media")
+
+# Konfigurasi koneksi MySQL
+DB_CONFIG = {
+    "host": "127.0.0.1",
+    "user": "root",
+    "password": "root",
+    "database": "Bengkalis_Kami",
+}
+
+# tipe kolom: str = teks pendek, int = angka, text = teks panjang, video = file/URL video
+KATEGORI = {
+    "sejarah": {"label": "Sejarah", "kolom": [("tahun_peristiwa", "Tahun Peristiwa", "int")]},
+    "makanan_khas": {"label": "Makanan Khas", "kolom": [("bahan_utama", "Bahan Utama", "text")]},
+    "pakaian_adat": {"label": "Pakaian Adat", "kolom": [("daerah_asal", "Daerah Asal", "str")]},
+    "kesenian": {
+        "label": "Kesenian",
+        "kolom": [("jenis_kesenian", "Jenis Kesenian", "str"), ("path_video", "File / URL Video", "video")],
+    },
+    "tradisi": {"label": "Tradisi", "kolom": [("waktu_pelaksanaan", "Waktu Pelaksanaan", "str")]},
+}
+
+
+def buka_file(path):
+    """Buka file/URL dengan aplikasi bawaan sistem (dipakai untuk memutar video)."""
+    if str(path).lower().startswith(("http://", "https://")):
+        webbrowser.open(path)
+    elif sys.platform.startswith("win"):
+        os.startfile(path)  # noqa
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", path])
+    else:
+        subprocess.Popen(["xdg-open", path])
+
+
+# ----------------------------------------------------------------- MODEL OOP
+class Konten:
+    """Class induk semua konten budaya."""
+
+    kategori = ""
+
+    def __init__(self, id, judul, deskripsi, gambar, galeri=None, **extra):
+        self.id = id
+        self.judul = judul
+        self.deskripsi = deskripsi or ""
+        # galeri = daftar foto; gambar = foto pertama (sampul)
+        self.galeri = [g for g in (galeri or []) if g] or ([gambar] if gambar else [])
+        self.gambar = self.galeri[0] if self.galeri else ""
+        self.extra = extra
+
+    def tampilkan(self):
+        return self.deskripsi
+
+    def ringkas(self):
+        for nilai in self.extra.values():
+            return str("-" if nilai in (None, "") else nilai)[:24]
+        return ""
+
+    def simpanKeDatabase(self, db):
+        if self.id:
+            db.ubah(self)
+        else:
+            db.tambah(self)
+        return self.id
+
+
+class Sejarah(Konten):
+    kategori = "sejarah"
+
+    def tampilkanWaktunya(self):
+        tahun = self.extra.get("tahun_peristiwa")
+        return f"Tahun peristiwa: {tahun if tahun else '-'}"
+
+    def tampilkan(self):
+        return f"{self.tampilkanWaktunya()}\n\n{self.deskripsi}"
+
+
+class MakananKhas(Konten):
+    kategori = "makanan_khas"
+
+    def tampilkanResep(self):
+        return f"Bahan utama:\n{self.extra.get('bahan_utama') or '-'}"
+
+    def tampilkan(self):
+        return f"{self.deskripsi}\n\n{self.tampilkanResep()}"
+
+
+class PakaianAdat(Konten):
+    kategori = "pakaian_adat"
+
+    def tampilkanMaknaSimbol(self):
+        return f"Daerah asal: {self.extra.get('daerah_asal') or '-'}"
+
+    def tampilkan(self):
+        return f"{self.tampilkanMaknaSimbol()}\n\n{self.deskripsi}"
+
+
+class Kesenian(Konten):
+    kategori = "kesenian"
+
+    def putarVideo(self, db):
+        path = self.extra.get("path_video") or ""
+        if not path:
+            raise FileNotFoundError("Video belum diisi untuk kesenian ini.")
+        if not path.lower().startswith(("http://", "https://")):
+            path = db.resolve(path)
+            if not os.path.isfile(path):
+                raise FileNotFoundError("File video tidak ditemukan:\n" + path)
+        buka_file(path)
+
+    def tampilkan(self):
+        return f"Jenis kesenian: {self.extra.get('jenis_kesenian') or '-'}\n\n{self.deskripsi}"
+
+
+class Tradisi(Konten):
+    kategori = "tradisi"
+
+    def tampilkanJadwal(self):
+        return f"Waktu pelaksanaan: {self.extra.get('waktu_pelaksanaan') or '-'}"
+
+    def tampilkan(self):
+        return f"{self.tampilkanJadwal()}\n\n{self.deskripsi}"
+
+
+KELAS = {c.kategori: c for c in (Sejarah, MakananKhas, PakaianAdat, Kesenian, Tradisi)}
+
+
+# ------------------------------------------------------------------ PASSWORD
+def hash_password(password, salt=None):
+    salt = salt or secrets.token_hex(16)
+    h = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 100_000).hex()
+    return f"{salt}${h}"
+
+
+def cek_password(password, tersimpan):
+    try:
+        salt, _ = tersimpan.split("$", 1)
+    except ValueError:
+        return False
+    return secrets.compare_digest(hash_password(password, salt), tersimpan)
+
+
+# ------------------------------------------------------------------ DATABASE
+class Database:
+    """Kelas akses database MySQL/MariaDB untuk aplikasi Bengkalis Kami."""
+
+    def __init__(self):
+        os.makedirs(MEDIA_DIR, exist_ok=True)
+        self.conn = mysql.connector.connect(**DB_CONFIG)
+        self.conn.autocommit = False
+        self._pastikan_tabel_galeri()
+        self._migrasi_galeri()
+        self._isi_awal()
+
+    def _get_cursor(self):
+        """Buat cursor dictionary; reconnect kalau koneksi terputus."""
+        try:
+            self.conn.ping(reconnect=True, attempts=3, delay=1)
+        except mysql.connector.Error:
+            self.conn = mysql.connector.connect(**DB_CONFIG)
+            self.conn.autocommit = False
+        return self.conn.cursor(dictionary=True)
+
+    # ---- struktur tabel tambahan (tabel utama sudah ada di phpMyAdmin)
+    def _pastikan_tabel_galeri(self):
+        """Buat tabel konten_gambar jika belum ada (tabel ini mungkin
+        belum dibuat di phpMyAdmin karena ditambahkan belakangan)."""
+        cur = self._get_cursor()
+        try:
+            cur.execute(
+                """CREATE TABLE IF NOT EXISTS konten_gambar(
+                    id INT AUTO_INCREMENT PRIMARY KEY,
+                    konten_id INT NOT NULL,
+                    path VARCHAR(500) NOT NULL,
+                    urutan INT NOT NULL DEFAULT 0,
+                    FOREIGN KEY (konten_id) REFERENCES konten(id)
+                        ON DELETE CASCADE ON UPDATE CASCADE
+                ) ENGINE=InnoDB"""
+            )
+            self.conn.commit()
+        except mysql.connector.Error:
+            self.conn.rollback()
+        finally:
+            cur.close()
+
+    def _migrasi_galeri(self):
+        """Gambar tunggal dari versi lama dipindahkan ke tabel galeri."""
+        cur = self._get_cursor()
+        try:
+            cur.execute(
+                """INSERT INTO konten_gambar(konten_id, path, urutan)
+                   SELECT id, gambar, 0 FROM konten
+                   WHERE gambar IS NOT NULL AND gambar != ''
+                     AND id NOT IN (SELECT konten_id FROM konten_gambar)"""
+            )
+            self.conn.commit()
+        except mysql.connector.Error:
+            self.conn.rollback()
+        finally:
+            cur.close()
+
+    def _isi_awal(self):
+        """Admin bawaan + data contoh (hanya saat database masih kosong)."""
+        cur = self._get_cursor()
+        try:
+            cur.execute("SELECT 1 FROM admin LIMIT 1")
+            if not cur.fetchone():
+                cur.execute(
+                    "INSERT INTO admin(username, password, nama_lengkap, status) VALUES (%s, %s, %s, 'aktif')",
+                    ("admin", hash_password("admin123"), "Administrator"),
+                )
+            cur.execute("SELECT 1 FROM konten LIMIT 1")
+            if not cur.fetchone():
+                self.conn.commit()
+                cur.close()
+                contoh = [
+                    Sejarah(None, "Penjara Peninggalan Belanda", "Contoh data. Ubah lewat menu Kelola Sejarah.", "", tahun_peristiwa=None),
+                    MakananKhas(None, "Lempuk Durian", "Contoh data kuliner khas Bengkalis.", "", bahan_utama="Durian, gula"),
+                    PakaianAdat(None, "Busana Adat Melayu", "Contoh data pakaian adat Melayu.", "", daerah_asal="Bengkalis"),
+                    Kesenian(None, "Tari Zapin Melayu", "Contoh data kesenian.", "", jenis_kesenian="Tari", path_video=""),
+                    Tradisi(None, "Festival Lampu Colok", "Contoh data tradisi.", "", waktu_pelaksanaan="Menjelang Idulfitri"),
+                ]
+                for k in contoh:
+                    self.tambah(k)
+                return
+            self.conn.commit()
+        except mysql.connector.Error:
+            self.conn.rollback()
+        finally:
+            try:
+                cur.close()
+            except Exception:
+                pass
+
+    # ---- util
+    @staticmethod
+    def resolve(path):
+        if not path:
+            return ""
+        return path if os.path.isabs(path) else os.path.join(BASE_DIR, path)
+
+    def _objek(self, kat, row):
+        extra = {c: row[c] for c, _, _ in KATEGORI[kat]["kolom"]}
+        return KELAS[kat](row["id"], row["judul"], row["deskripsi"], row["gambar"],
+                          galeri=self.daftar_gambar(row["id"]), **extra)
+
+    def daftar_gambar(self, konten_id):
+        cur = self._get_cursor()
+        try:
+            cur.execute(
+                "SELECT path FROM konten_gambar WHERE konten_id=%s ORDER BY urutan, id", (konten_id,))
+            return [r["path"] for r in cur.fetchall()]
+        finally:
+            cur.close()
+
+    def _simpan_galeri(self, obj, cur):
+        """Simpan galeri foto (dipanggil dalam transaksi yang sudah terbuka)."""
+        cur.execute("DELETE FROM konten_gambar WHERE konten_id=%s", (obj.id,))
+        for i, p in enumerate(obj.galeri):
+            cur.execute("INSERT INTO konten_gambar(konten_id, path, urutan) VALUES (%s, %s, %s)",
+                        (obj.id, p, i))
+
+    # ---- konten (CRUD)
+    def daftar(self, kat, kata_kunci=""):
+        cur = self._get_cursor()
+        try:
+            sql = f"SELECT k.*, t.* FROM konten k JOIN {kat} t ON t.konten_id = k.id"
+            param = []
+            if kata_kunci:
+                sql += " WHERE k.judul LIKE %s OR k.deskripsi LIKE %s"
+                param = [f"%{kata_kunci}%"] * 2
+            sql += " ORDER BY k.judul"
+            cur.execute(sql, param)
+            return [self._objek(kat, r) for r in cur.fetchall()]
+        finally:
+            cur.close()
+
+    def cari(self, kata_kunci):
+        hasil = []
+        for kat in KATEGORI:
+            hasil += self.daftar(kat, kata_kunci)
+        return hasil
+
+    def tambah(self, obj):
+        kol = [c for c, _, _ in KATEGORI[obj.kategori]["kolom"]]
+        cur = self._get_cursor()
+        try:
+            cur.execute(
+                "INSERT INTO konten(judul, deskripsi, gambar) VALUES (%s, %s, %s)",
+                (obj.judul, obj.deskripsi, obj.gambar),
+            )
+            obj.id = cur.lastrowid
+            placeholders = ", ".join(["%s"] * (len(kol) + 1))
+            cur.execute(
+                f"INSERT INTO {obj.kategori}(konten_id, {', '.join(kol)}) VALUES ({placeholders})",
+                [obj.id] + [obj.extra.get(c) for c in kol],
+            )
+            self._simpan_galeri(obj, cur)
+            self.conn.commit()
+        except mysql.connector.Error:
+            self.conn.rollback()
+            raise
+        finally:
+            cur.close()
+
+    def ubah(self, obj):
+        kol = [c for c, _, _ in KATEGORI[obj.kategori]["kolom"]]
+        cur = self._get_cursor()
+        try:
+            cur.execute(
+                "UPDATE konten SET judul=%s, deskripsi=%s, gambar=%s WHERE id=%s",
+                (obj.judul, obj.deskripsi, obj.gambar, obj.id),
+            )
+            cur.execute(
+                f"UPDATE {obj.kategori} SET {', '.join(c + '=%s' for c in kol)} WHERE konten_id=%s",
+                [obj.extra.get(c) for c in kol] + [obj.id],
+            )
+            self._simpan_galeri(obj, cur)
+            self.conn.commit()
+        except mysql.connector.Error:
+            self.conn.rollback()
+            raise
+        finally:
+            cur.close()
+
+    def hapus(self, konten_id):
+        cur = self._get_cursor()
+        try:
+            cur.execute("DELETE FROM konten WHERE id=%s", (konten_id,))
+            self.conn.commit()
+        except mysql.connector.Error:
+            self.conn.rollback()
+            raise
+        finally:
+            cur.close()
+
+    def hitung(self):
+        cur = self._get_cursor()
+        try:
+            hasil = {}
+            for k in KATEGORI:
+                cur.execute(f"SELECT COUNT(*) AS cnt FROM {k}")
+                hasil[k] = cur.fetchone()["cnt"]
+            return hasil
+        finally:
+            cur.close()
+
+    def terbaru(self, n=5):
+        bagian = [
+            f"SELECT k.id AS id, k.judul AS judul, '{kat}' AS kat FROM konten k JOIN {kat} t ON t.konten_id=k.id"
+            for kat in KATEGORI
+        ]
+        sql = f"SELECT * FROM ({' UNION ALL '.join(bagian)}) AS gabungan ORDER BY id DESC LIMIT %s"
+        cur = self._get_cursor()
+        try:
+            cur.execute(sql, (n,))
+            return [(r["kat"], r["judul"]) for r in cur.fetchall()]
+        finally:
+            cur.close()
+
+    # ---- media
+    def daftar_media(self):
+        return sorted(f for f in os.listdir(MEDIA_DIR) if os.path.isfile(os.path.join(MEDIA_DIR, f)))
+
+    def simpan_media(self, sumber):
+        """Salin file ke folder media/ dan kembalikan path relatif (media/nama)."""
+        if not sumber:
+            return ""
+        asal = os.path.abspath(self.resolve(sumber))
+        if not os.path.isfile(asal):
+            raise FileNotFoundError("File tidak ditemukan:\n" + asal)
+        nama = os.path.basename(asal)
+        if os.path.dirname(asal) == os.path.abspath(MEDIA_DIR):
+            return f"media/{nama}"
+        pangkal, ekstensi = os.path.splitext(nama)
+        tujuan, i = os.path.join(MEDIA_DIR, nama), 1
+        while os.path.exists(tujuan):
+            tujuan = os.path.join(MEDIA_DIR, f"{pangkal}_{i}{ekstensi}")
+            i += 1
+        shutil.copy2(asal, tujuan)
+        return f"media/{os.path.basename(tujuan)}"
+
+    def pemakaian_media(self, nama):
+        rel = f"media/{nama}"
+        cur = self._get_cursor()
+        try:
+            cur.execute("SELECT COUNT(*) AS cnt FROM konten_gambar WHERE path=%s", (rel,))
+            a = cur.fetchone()["cnt"]
+            cur.execute("SELECT COUNT(*) AS cnt FROM kesenian WHERE path_video=%s", (rel,))
+            b = cur.fetchone()["cnt"]
+            return a + b
+        finally:
+            cur.close()
+
+    def hapus_media(self, nama):
+        rel = f"media/{nama}"
+        cur = self._get_cursor()
+        try:
+            cur.execute("SELECT DISTINCT konten_id FROM konten_gambar WHERE path=%s", (rel,))
+            ids = [r["konten_id"] for r in cur.fetchall()]
+            cur.execute("DELETE FROM konten_gambar WHERE path=%s", (rel,))
+            cur.execute("UPDATE konten SET gambar='' WHERE gambar=%s", (rel,))
+            for kid in ids:  # sampul = foto pertama yang tersisa
+                sisa = self.daftar_gambar(kid)
+                cur.execute("UPDATE konten SET gambar=%s WHERE id=%s", (sisa[0] if sisa else "", kid))
+            cur.execute("UPDATE kesenian SET path_video='' WHERE path_video=%s", (rel,))
+            self.conn.commit()
+        except mysql.connector.Error:
+            self.conn.rollback()
+            raise
+        finally:
+            cur.close()
+        path = os.path.join(MEDIA_DIR, nama)
+        if os.path.isfile(path):
+            os.remove(path)
+
+    # ---- admin
+    def login(self, username, password):
+        cur = self._get_cursor()
+        try:
+            cur.execute("SELECT * FROM admin WHERE username=%s", (username,))
+            row = cur.fetchone()
+        finally:
+            cur.close()
+        if not row or not cek_password(password, row["password"]):
+            return None, "Username atau password salah."
+        if row["status"] != "aktif":
+            return None, "Akun admin ini tidak aktif."
+        return dict(row), ""
+
+    def daftar_admin(self):
+        cur = self._get_cursor()
+        try:
+            cur.execute("SELECT * FROM admin ORDER BY username")
+            return [dict(r) for r in cur.fetchall()]
+        finally:
+            cur.close()
+
+    def _jumlah_aktif(self):
+        cur = self._get_cursor()
+        try:
+            cur.execute("SELECT COUNT(*) AS cnt FROM admin WHERE status='aktif'")
+            return cur.fetchone()["cnt"]
+        finally:
+            cur.close()
+
+    def tambah_admin(self, username, nama, password, status="aktif"):
+        if not username or not nama:
+            raise ValueError("Username dan nama lengkap wajib diisi.")
+        if len(password) < 6:
+            raise ValueError("Password minimal 6 karakter.")
+        cur = self._get_cursor()
+        try:
+            cur.execute(
+                "INSERT INTO admin(username, password, nama_lengkap, status) VALUES (%s, %s, %s, %s)",
+                (username, hash_password(password), nama, status),
+            )
+            self.conn.commit()
+        except mysql.connector.IntegrityError:
+            self.conn.rollback()
+            raise ValueError("Username sudah dipakai.")
+        except mysql.connector.Error:
+            self.conn.rollback()
+            raise
+        finally:
+            cur.close()
+
+    def ubah_admin(self, admin_id, username, nama, status, password=""):
+        if not username or not nama:
+            raise ValueError("Username dan nama lengkap wajib diisi.")
+        cur = self._get_cursor()
+        try:
+            cur.execute("SELECT * FROM admin WHERE id=%s", (admin_id,))
+            lama = cur.fetchone()
+            if lama["status"] == "aktif" and status == "nonaktif" and self._jumlah_aktif() <= 1:
+                raise ValueError("Minimal harus ada satu admin aktif.")
+            if password and len(password) < 6:
+                raise ValueError("Password minimal 6 karakter.")
+            cur.execute(
+                "UPDATE admin SET username=%s, nama_lengkap=%s, status=%s WHERE id=%s",
+                (username, nama, status, admin_id),
+            )
+            if password:
+                cur.execute(
+                    "UPDATE admin SET password=%s WHERE id=%s", (hash_password(password), admin_id)
+                )
+            self.conn.commit()
+        except mysql.connector.IntegrityError:
+            self.conn.rollback()
+            raise ValueError("Username sudah dipakai.")
+        except mysql.connector.Error:
+            self.conn.rollback()
+            raise
+        finally:
+            cur.close()
+
+    def ubah_password(self, admin_id, lama, baru):
+        cur = self._get_cursor()
+        try:
+            cur.execute("SELECT password FROM admin WHERE id=%s", (admin_id,))
+            row = cur.fetchone()
+            if not row or not cek_password(lama, row["password"]):
+                raise ValueError("Password lama salah.")
+            if len(baru) < 6:
+                raise ValueError("Password baru minimal 6 karakter.")
+            cur.execute("UPDATE admin SET password=%s WHERE id=%s", (hash_password(baru), admin_id))
+            self.conn.commit()
+        except mysql.connector.Error:
+            self.conn.rollback()
+            raise
+        finally:
+            cur.close()
