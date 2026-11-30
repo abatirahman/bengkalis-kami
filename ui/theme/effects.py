@@ -14,15 +14,15 @@ EASE_DECEL  = ft.AnimationCurve.DECELERATE
 # ── Shadow helpers
 def shadow_sm() -> list[ft.BoxShadow]:
     return [ft.BoxShadow(spread_radius=0, blur_radius=8,
-                         color="#14201F18", offset=ft.Offset(0, 2))]
+                         color="#1814201F", offset=ft.Offset(0, 2))]
 
 def shadow_md() -> list[ft.BoxShadow]:
     return [ft.BoxShadow(spread_radius=0, blur_radius=20,
-                         color="#14201F28", offset=ft.Offset(0, 6))]
+                         color="#2814201F", offset=ft.Offset(0, 6))]
 
 def shadow_lg() -> list[ft.BoxShadow]:
     return [ft.BoxShadow(spread_radius=0, blur_radius=40,
-                         color="#14201F40", offset=ft.Offset(0, 12))]
+                         color="#4014201F", offset=ft.Offset(0, 12))]
 
 # ── Gradient helpers
 def grad_vertical(top_color: str, bottom_color: str) -> ft.LinearGradient:
@@ -37,7 +37,7 @@ def grad_hero() -> ft.LinearGradient:
     return ft.LinearGradient(
         begin=ft.Alignment.TOP_CENTER,
         end=ft.Alignment.BOTTOM_CENTER,
-        colors=["#0A252600", "#0A2526B0", "#0A2526F2"],
+        colors=["#000A2526", "#B00A2526", "#F20A2526"],
         stops=[0.0, 0.55, 1.0],
     )
 
@@ -46,7 +46,7 @@ def grad_card() -> ft.LinearGradient:
     return ft.LinearGradient(
         begin=ft.Alignment.TOP_CENTER,
         end=ft.Alignment.BOTTOM_CENTER,
-        colors=["#0A252600", "#0A2526CC"],
+        colors=["#000A2526", "#CC0A2526"],
         stops=[0.3, 1.0],
     )
 
@@ -55,7 +55,7 @@ def grad_card_hover() -> ft.LinearGradient:
     return ft.LinearGradient(
         begin=ft.Alignment.TOP_CENTER,
         end=ft.Alignment.BOTTOM_CENTER,
-        colors=["#0A252618", "#0A2526E0"],
+        colors=["#180A2526", "#E00A2526"],
         stops=[0.1, 1.0],
     )
 

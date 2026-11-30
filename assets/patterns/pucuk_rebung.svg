@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="180" viewBox="0 0 240 180">
+  <!-- Motif Pucuk Rebung Melayu Riau (Tumpal) -->
+  <polygon points="60,150 120,30 180,150" fill="none" stroke="#D9A334" stroke-width="3"/>
+  <polygon points="80,150 120,62 160,150" fill="#8C2A2A" stroke="#D9A334" stroke-width="2"/>
+  <polygon points="100,150 120,98 140,150" fill="#D9A334"/>
+  <!-- Pucuk Pendamping Kiri & Kanan -->
+  <polygon points="20,150 55,80 90,150" fill="none" stroke="#D9A334" stroke-width="2"/>
+  <polygon points="35,150 55,106 75,150" fill="#8C2A2A"/>
+  <polygon points="150,150 185,80 220,150" fill="none" stroke="#D9A334" stroke-width="2"/>
+  <polygon points="165,150 185,106 205,150" fill="#8C2A2A"/>
+  <line x1="16" y1="154" x2="224" y2="154" stroke="#D9A334" stroke-width="3"/>
+</svg>

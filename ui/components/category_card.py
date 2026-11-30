@@ -1,16 +1,15 @@
-"""ui/components/category_card.py – Kartu kategori besar berfoto."""
+"""ui/components/category_card.py – Kartu kategori besar berfoto (palet tunggal, tanpa emoji)."""
 from __future__ import annotations
-import threading
 import flet as ft
-from ui.theme.colors import WHITE, ACCENT_GOLD, PRIMARY_TEAL_DK, BG_CREAM
-from ui.theme.effects import grad_card, grad_card_hover, shadow_md, shadow_lg, anim, ANIM_FAST
-from services.image_service import get_image_src
+from services.image_service import build_tumpal_fallback, get_image_src
+from ui.components.tumpal import CornerOrnament
+from ui.theme.colors import ACCENT_GOLD, PRIMARY_TEAL, TEXT_ON_DARK, TEXT_ON_GOLD, WHITE, with_alpha
+from ui.theme.effects import ANIM_FAST, anim, grad_card, grad_card_hover, shadow_lg, shadow_md
 
 
 class CategoryCard(ft.Container):
-    """
-    Kartu kategori besar: foto latar full-bleed, nama serif besar,
-    jumlah konten, hover scale + darker overlay.
+    """Kartu kategori besar berfoto: foto latar full-bleed (fit=COVER) + fallback tumpal,
+    nama kategori serif besar, deskripsi, dan jumlah konten dalam palet tunggal.
     """
 
     def __init__(
@@ -21,68 +20,99 @@ class CategoryCard(ft.Container):
         count: int,
         sample_image: str = "",
         on_click=None,
-        height: int = 300,
+        height: int = 310,
         expand: int | bool | None = None,
     ):
-        self._is_hovering = False
-        self._hover_timer: threading.Timer | None = None
+        img_src = get_image_src(sample_image, kategori, max_side=900)
 
-        img_src = get_image_src(sample_image, kategori)
-
-        # ── Gambar latar
-        photo = ft.Image(src=img_src, fit=ft.BoxFit.COVER, expand=True,
-                         error_content=ft.Container(bgcolor="#0F3D3E", expand=True))
-
-        # ── Overlay gradient
-        self._overlay = ft.Container(expand=True, gradient=grad_card(),
-                                     animate=anim(ANIM_FAST))
-
-        # ── Teks
-        label_txt = ft.Text(
-            label, font_family="PlayfairDisplay",
-            size=28, weight=ft.FontWeight.BOLD, color=WHITE,
+        photo = ft.Image(
+            src=img_src,
+            fit=ft.BoxFit.COVER,
+            error_content=build_tumpal_fallback(kategori),
+            left=0,
+            top=0,
+            right=0,
+            bottom=0,
         )
-        desc_txt = ft.Text(
-            description, font_family="PlusJakartaSans",
-            size=16, color="#F7F1E3BB", max_lines=1,
-            overflow=ft.TextOverflow.ELLIPSIS,
-        )
-        count_txt = ft.Text(
-            f"{count} konten",
-            font_family="PlusJakartaSans",
-            size=14, color=ACCENT_GOLD,
-            weight=ft.FontWeight.W_600,
+        self._overlay = ft.Container(
+            left=0,
+            top=0,
+            right=0,
+            bottom=0,
+            gradient=grad_card(),
         )
 
-        # Garis emas dekoratif
-        gold_line = ft.Container(
-            width=40, height=3, bgcolor=ACCENT_GOLD,
-            border_radius=2, margin=ft.Margin(bottom=8),
-        )
-
-        text_col = ft.Column([gold_line, label_txt, desc_txt, count_txt],
-                             spacing=4, tight=True)
-
-        inner = ft.Stack([
-            photo,
-            self._overlay,
-            ft.Container(
-                content=text_col,
-                alignment=ft.Alignment.BOTTOM_LEFT,
-                padding=24,
+        count_badge = ft.Container(
+            content=ft.Text(
+                f"{count} KONTEN",
+                font_family="PlusJakartaSans",
+                size=13,
+                weight=ft.FontWeight.BOLD,
+                color=TEXT_ON_GOLD,
             ),
-        ], expand=True)
+            bgcolor=ACCENT_GOLD,
+            border_radius=6,
+            padding=ft.Padding(left=12, top=5, right=12, bottom=5),
+        )
+
+        text_col = ft.Column(
+            [
+                count_badge,
+                ft.Container(width=44, height=3, bgcolor=ACCENT_GOLD, border_radius=2),
+                ft.Text(
+                    label,
+                    font_family="PlayfairDisplay",
+                    size=26,
+                    weight=ft.FontWeight.BOLD,
+                    color=WHITE,
+                    max_lines=2,
+                    overflow=ft.TextOverflow.ELLIPSIS,
+                ),
+                ft.Text(
+                    description,
+                    font_family="PlusJakartaSans",
+                    size=15,
+                    color=with_alpha(TEXT_ON_DARK, "E6"),
+                    max_lines=2,
+                    overflow=ft.TextOverflow.ELLIPSIS,
+                ),
+            ],
+            spacing=8,
+            tight=True,
+            horizontal_alignment=ft.CrossAxisAlignment.START,
+        )
+        text_layer = ft.Container(
+            content=text_col,
+            left=0,
+            top=0,
+            right=0,
+            bottom=0,
+            alignment=ft.Alignment.BOTTOM_LEFT,
+            padding=22,
+        )
+
+        stack = ft.Stack(
+            [
+                photo,
+                self._overlay,
+                CornerOrnament(size=26, corner="top_right", right=12, top=12),
+                text_layer,
+            ]
+        )
 
         gd = ft.GestureDetector(
-            content=inner,
+            content=stack,
             on_tap=on_click,
-            on_hover=self._on_hover,
+            on_enter=self._on_enter,
+            on_exit=self._on_exit,
             mouse_cursor=ft.MouseCursor.CLICK,
         )
 
         super().__init__(
             content=gd,
+            bgcolor=PRIMARY_TEAL,
             border_radius=16,
+            border=ft.Border.all(1.5, with_alpha(ACCENT_GOLD, "55")),
             clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
             shadow=shadow_md(),
             height=height,
@@ -90,24 +120,17 @@ class CategoryCard(ft.Container):
             animate_scale=anim(ANIM_FAST),
         )
 
-    def _on_hover(self, e: ft.HoverEvent) -> None:
-        if self._hover_timer:
-            self._hover_timer.cancel()
-        if not self._is_hovering:
-            self._is_hovering = True
-            self.scale = ft.Scale(1.03)
-            self._overlay.gradient = grad_card_hover()
-            self.shadow = shadow_lg()
-            if self.page:
-                self.page.update()
-        self._hover_timer = threading.Timer(0.12, self._on_hover_exit)
-        self._hover_timer.daemon = True
-        self._hover_timer.start()
+    def _set_hover(self, hovering: bool) -> None:
+        self.scale = ft.Scale(1.025 if hovering else 1.0)
+        self._overlay.gradient = grad_card_hover() if hovering else grad_card()
+        self.shadow = shadow_lg() if hovering else shadow_md()
+        try:
+            self.update()
+        except RuntimeError:
+            pass
 
-    def _on_hover_exit(self) -> None:
-        self._is_hovering = False
-        self.scale = ft.Scale(1.0)
-        self._overlay.gradient = grad_card()
-        self.shadow = shadow_md()
-        if self.page:
-            self.page.update()
+    def _on_enter(self, e=None) -> None:
+        self._set_hover(True)
+
+    def _on_exit(self, e=None) -> None:
+        self._set_hover(False)

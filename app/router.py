@@ -1,44 +1,103 @@
-"""app/router.py – Router halaman: navigasi dan state management."""
+"""app/router.py – Router halaman: navigasi, state management, & proteksi Admin."""
 from __future__ import annotations
+import logging
+from typing import Any
+
 import flet as ft
-from app.config import WINDOW_TITLE
+
+log = logging.getLogger("bengkalis")
+
+_MAX_HISTORY = 30
 
 
 class Router:
-    """
-    Mengelola navigasi antar halaman.
-    State: stack history untuk tombol kembali.
+    """Mengelola navigasi antar halaman publik dan halaman admin.
+
+    - Menyembunyikan TopBar publik saat berada di Panel Admin (Admin memiliki header sendiri).
+    - Menjeda IdleGuard saat berada di Panel Admin.
+    - Mewajibkan autentikasi login sebelum membuka Panel Admin (tanpa bypass).
     """
 
-    def __init__(self, page: ft.Page, top_bar, main_area: ft.Column,
-                 scroll_col: ft.Column):
-        self.page       = page
-        self._top_bar   = top_bar
+    def __init__(
+        self,
+        page: ft.Page,
+        top_bar,
+        main_area: ft.Column,
+        scroll_col: ft.Column,
+        file_picker: ft.FilePicker | None = None,
+    ):
+        self.page = page
+        self._top_bar = top_bar
         self._main_area = main_area
-        self._scroll    = scroll_col
+        self._scroll = scroll_col
+        self._file_picker = file_picker
         self._history: list[tuple[str, dict]] = []
-        self._admin     = None
+        self._current: tuple[str, dict] = ("beranda", {})
+        self._admin: dict[str, Any] | None = None
         self._idle_guard = None
+        self._admin_login_overlay = None
+        self._last_cols = self._cols()
 
     def set_idle_guard(self, guard) -> None:
         self._idle_guard = guard
 
+    def set_admin_login_overlay(self, overlay) -> None:
+        self._admin_login_overlay = overlay
+
+    # ── Properti
+    @property
+    def current_key(self) -> str:
+        return self._current[0]
+
+    @property
+    def is_admin_route(self) -> bool:
+        return self.current_key.startswith("admin")
+
+    def _cols(self) -> int:
+        from ui.components.bento_grid import columns_for
+
+        w = int(self.page.window.width or self.page.width or 1280)
+        return columns_for(w - 96)
+
     # ── Navigasi utama
     def go_home(self) -> None:
         self._history.clear()
+        if self._idle_guard:
+            self._idle_guard.start()
         self._navigate("beranda")
 
+    def go_idle_home(self) -> None:
+        """Dipanggil idle guard: kembali ke beranda hanya bila sedang di halaman publik lain."""
+        if self.is_admin_route:
+            return
+        if self._admin_login_overlay and getattr(self._admin_login_overlay, "is_open", False):
+            return
+        if self.current_key != "beranda":
+            self.go_home()
+
     def go_category(self, kategori: str) -> None:
-        self._history.append(("beranda", {}))
+        if self._current != ("kategori", {"kategori": kategori}):
+            self._push()
+        if self._idle_guard:
+            self._idle_guard.start()
         self._navigate("kategori", kategori=kategori)
 
     def go_detail(self, item) -> None:
-        cur = self._current_key()
-        self._history.append((cur, {}))
-        self._navigate("detail", item=item)
+        # Ambil data terbaru dari service agar perubahan dari Admin langsung tercermin
+        from services.content_service import get_konten_by_id
+
+        fresh = get_konten_by_id(item.kategori, item.id) if getattr(item, "id", None) else None
+        target = fresh or item
+        self._push()
+        if self._idle_guard:
+            self._idle_guard.start()
+        self._navigate("detail", item=target)
 
     def go_search(self, kata: str = "") -> None:
-        self._history.append(("beranda", {}))
+        if self.current_key != "cari" or kata:
+            self._push()
+        if self._idle_guard:
+            self._idle_guard.start()
         self._navigate("cari", kata=kata)
 
     def go_back(self) -> None:
@@ -48,157 +107,197 @@ class Router:
         prev_key, prev_kwargs = self._history.pop()
         self._navigate(prev_key, **prev_kwargs)
 
-    def go_admin_panel(self, admin: dict) -> None:
+    def go_admin_panel(self, admin: dict[str, Any] | None, tab: str = "dashboard") -> None:
+        """Buka Panel Admin. Wajib memiliki sesi admin hasil login valid (tanpa bypass)."""
+        if not admin or not isinstance(admin, dict) or not admin.get("username"):
+            if self._admin_login_overlay:
+                self._admin_login_overlay.show()
+            return
         self._admin = admin
         self._history.clear()
-        self._navigate("admin_dashboard")
+        if self._idle_guard:
+            self._idle_guard.stop()
+        self._navigate("admin_dashboard", tab=tab)
+
+    def logout_admin(self) -> None:
+        """Keluar dari sesi admin dan kembali ke beranda publik."""
+        self._admin = None
+        self.go_home()
+
+    def refresh(self) -> None:
+        """Bangun ulang halaman aktif (mis. setelah resize / tombol Coba lagi)."""
+        key, kwargs = self._current
+        self._navigate(key, **kwargs)
+
+    def on_resize(self) -> None:
+        """Rebuild halaman bila jumlah kolom grid berubah (breakpoint)."""
+        cols = self._cols()
+        if cols != self._last_cols and not self.is_admin_route:
+            self.refresh()
 
     # ── Internal
-    def _current_key(self) -> str:
-        return "beranda"
+    def _push(self) -> None:
+        if not self.is_admin_route:
+            self._history.append(self._current)
+            del self._history[:-_MAX_HISTORY]
 
     def _navigate(self, key: str, **kwargs) -> None:
-        if self._idle_guard:
+        if key.startswith("admin") and not self._admin:
+            # Jangan pernah izinkan bypass ke halaman admin tanpa login
+            if self._admin_login_overlay:
+                self._admin_login_overlay.show()
+            return
+
+        if self._idle_guard and not key.startswith("admin"):
             self._idle_guard.touch()
 
-        # Update top bar aktif
-        if hasattr(self._top_bar, "set_active"):
-            if key == "kategori":
-                self._top_bar.set_active(kwargs.get("kategori", "beranda"))
-            elif key == "cari":
-                self._top_bar.set_active("cari")
-            else:
-                self._top_bar.set_active(key)
+        self._current = (key, kwargs)
+        self._last_cols = self._cols()
 
-        # Bangun halaman
-        content = self._build_page(key, **kwargs)
+        self._sync_top_bar(key, kwargs)
 
-        # Ganti isi main area
+        try:
+            content = self._build_page(key, **kwargs)
+        except Exception as e:
+            log.exception("Gagal membangun halaman '%s'", key)
+            content = self._error_page(e)
+
         self._main_area.controls.clear()
         self._main_area.controls.append(content)
-
-        # Scroll ke atas (async di Flet 1.1)
-        try:
-            self.page.run_task(self._scroll.scroll_to, offset=0, duration=300)
-        except Exception:
-            pass
-
         self.page.update()
+        self._scroll_top()
+
+    def _sync_top_bar(self, key: str, kwargs: dict) -> None:
+        is_admin = key.startswith("admin")
+        if hasattr(self._top_bar, "visible"):
+            self._top_bar.visible = not is_admin
+
+        if is_admin or not hasattr(self._top_bar, "set_active"):
+            return
+
+        if key == "kategori":
+            active = kwargs.get("kategori", "beranda")
+        elif key == "detail":
+            active = getattr(kwargs.get("item"), "kategori", "beranda")
+        else:
+            active = key
+        try:
+            self._top_bar.set_active(active)
+        except Exception:
+            log.exception("Gagal memperbarui top bar")
+
+    def _scroll_top(self) -> None:
+        """Scroll ke atas (scroll_to bersifat async di Flet 1.x)."""
+        try:
+            self.page.run_task(self._scroll.scroll_to, offset=0, duration=0)
+        except Exception:
+            log.debug("scroll_to dilewati", exc_info=True)
 
     def _build_page(self, key: str, **kwargs) -> ft.Control:
-        from ui.pages.home     import build_home
+        from ui.pages.admin import build_admin_panel
         from ui.pages.category import build_category
-        from ui.pages.detail   import build_detail
-        from ui.pages.search   import build_search
+        from ui.pages.detail import build_detail
+        from ui.pages.home import build_home
+        from ui.pages.search import build_search
 
-        if key == "beranda":
-            return build_home(self.page, self)
-        elif key == "kategori":
+        if key == "kategori":
             return build_category(self.page, self, kwargs["kategori"])
-        elif key == "detail":
-            return build_detail(self.page, self, kwargs["item"])
-        elif key == "cari":
+        if key == "detail":
+            from services.content_service import get_konten_by_id
+
+            item = kwargs["item"]
+            fresh = get_konten_by_id(item.kategori, item.id) if getattr(item, "id", None) else None
+            return build_detail(self.page, self, fresh or item)
+        if key == "cari":
             return build_search(self.page, self, kwargs.get("kata", ""))
-        elif key == "admin_dashboard":
-            return self._build_admin_dashboard()
-        else:
-            return build_home(self.page, self)
-
-    def _build_admin_dashboard(self) -> ft.Container:
-        """Dashboard admin sederhana sebagai pintu masuk kelola konten."""
-        from app.config import KATEGORI_LABEL
-        from ui.theme.colors import BG_CREAM, PRIMARY_TEAL, ACCENT_GOLD, TEXT_PRIMARY, TEXT_SECONDARY
-        from ui.theme.effects import shadow_md
-        from services.content_service import get_hitung
-
-        hitung = get_hitung()
-        admin  = self._admin or {}
-
-        # Kartu statistik
-        stat_cards = []
-        for kat, label in KATEGORI_LABEL.items():
-            n = hitung.get(kat, 0)
-            c = ft.Container(
-                content=ft.Column([
-                    ft.Text(str(n), font_family="PlayfairDisplay",
-                            size=40, weight=ft.FontWeight.BOLD,
-                            color=ACCENT_GOLD),
-                    ft.Text(label, font_family="PlusJakartaSans",
-                            size=16, color=TEXT_PRIMARY,
-                            weight=ft.FontWeight.W_600),
-                    ft.Text("konten", font_family="PlusJakartaSans",
-                            size=14, color=TEXT_SECONDARY),
-                ], spacing=4, tight=True,
-                   horizontal_alignment=ft.CrossAxisAlignment.CENTER),
-                bgcolor="#FFFBF2",
-                border_radius=12,
-                border=ft.Border.all(1, ACCENT_GOLD + "40"),
-                padding=24,
-                shadow=shadow_md(),
-                expand=1,
+        if key == "admin_dashboard":
+            if self._file_picker is None:
+                self._file_picker = ft.FilePicker()
+                self.page.services.append(self._file_picker)
+            return build_admin_panel(
+                self.page,
+                self,
+                self._admin or {},
+                self._file_picker,
+                initial_tab=kwargs.get("tab", "dashboard"),
             )
-            stat_cards.append(c)
+        return build_home(self.page, self)
 
-        def logout(_):
-            self._admin = None
-            self.go_home()
+    # ── Halaman error
+    def _error_page(self, err: Exception) -> ft.Control:
+        from ui.theme.colors import (
+            ACCENT_GOLD,
+            ACCENT_MAROON,
+            BG_CREAM,
+            TEXT_PRIMARY,
+            TEXT_SECONDARY,
+        )
 
+        def retry(_):
+            from services.content_service import clear_cache
+
+            clear_cache()
+            self.refresh()
+
+        detail = str(err) or err.__class__.__name__
         return ft.Container(
-            content=ft.Column([
-                ft.Container(
-                    content=ft.Row([
-                        ft.Column([
-                            ft.Text(f"Selamat datang, {admin.get('nama_lengkap', 'Admin')}",
-                                    font_family="PlayfairDisplay",
-                                    size=36, weight=ft.FontWeight.BOLD,
-                                    color="#FFFFFF"),
-                            ft.Text("Dashboard Admin — Bengkalis Kami",
-                                    font_family="PlusJakartaSans",
-                                    size=18, color=ACCENT_GOLD),
-                        ], spacing=4, tight=True),
-                        ft.FilledButton(
-                            "Keluar",
-                            on_click=logout,
-                            bgcolor="#8C2A2A",
-                            color="#FFFFFF",
-                            height=48,
-                            style=ft.ButtonStyle(
-                                shape=ft.RoundedRectangleBorder(radius=10)),
+            content=ft.Column(
+                [
+                    ft.Icon(ft.Icons.CLOUD_OFF_ROUNDED, size=84, color=ACCENT_MAROON),
+                    ft.Text(
+                        "Data belum bisa dimuat",
+                        font_family="PlayfairDisplay",
+                        size=32,
+                        weight=ft.FontWeight.BOLD,
+                        color=TEXT_PRIMARY,
+                    ),
+                    ft.Text(
+                        "Periksa apakah server MySQL sudah berjalan, lalu coba lagi.",
+                        font_family="PlusJakartaSans",
+                        size=18,
+                        color=TEXT_SECONDARY,
+                        text_align=ft.TextAlign.CENTER,
+                    ),
+                    ft.Container(
+                        content=ft.Text(
+                            detail,
+                            font_family="PlusJakartaSans",
+                            size=14,
+                            color=TEXT_SECONDARY,
+                            selectable=True,
+                            text_align=ft.TextAlign.CENTER,
+                            max_lines=4,
+                            overflow=ft.TextOverflow.ELLIPSIS,
                         ),
-                    ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                       vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                    bgcolor=PRIMARY_TEAL,
-                    padding=ft.Padding(left=48, top=32, right=48, bottom=32),
-                ),
-                ft.Container(
-                    content=ft.Column([
-                        ft.Text("Statistik Konten", font_family="PlayfairDisplay",
-                                size=28, weight=ft.FontWeight.BOLD,
-                                color=TEXT_PRIMARY),
-                        ft.Container(height=16),
-                        ft.Row(stat_cards, spacing=12),
-                        ft.Container(height=32),
-                        ft.Text("Kelola konten melalui aplikasi CustomTkinter (main.py).",
-                                font_family="PlusJakartaSans",
-                                size=16, color=TEXT_SECONDARY),
-                        ft.Container(
-                            content=ft.FilledButton(
-                                "Kembali ke Beranda",
-                                on_click=lambda _: self.go_home(),
-                                bgcolor=PRIMARY_TEAL,
-                                color="#FFFFFF",
-                                height=56,
-                                style=ft.ButtonStyle(
-                                    shape=ft.RoundedRectangleBorder(radius=12),
-                                    text_style=ft.TextStyle(
-                                        font_family="PlusJakartaSans",
-                                        size=18, weight=ft.FontWeight.BOLD)),
+                        padding=ft.Padding(left=32, top=0, right=32, bottom=0),
+                    ),
+                    ft.Row(
+                        [
+                            ft.FilledButton(
+                                "Coba lagi",
+                                on_click=retry,
+                                bgcolor=ACCENT_GOLD,
+                                color="#14201F",
+                                height=52,
+                                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=10)),
                             ),
-                            margin=ft.Margin(top=16),
-                        ),
-                    ], spacing=0),
-                    padding=ft.Padding(left=48, top=32, right=48, bottom=32),
-                    bgcolor=BG_CREAM,
-                ),
-            ], spacing=0),
+                            ft.OutlinedButton(
+                                "Beranda",
+                                on_click=lambda _: self.go_home(),
+                                height=52,
+                                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=10)),
+                            ),
+                        ],
+                        alignment=ft.MainAxisAlignment.CENTER,
+                        spacing=12,
+                    ),
+                ],
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+                alignment=ft.MainAxisAlignment.CENTER,
+                spacing=14,
+                tight=True,
+            ),
+            alignment=ft.Alignment.CENTER,
+            padding=ft.Padding(left=48, top=96, right=48, bottom=96),
+            bgcolor=BG_CREAM,
         )

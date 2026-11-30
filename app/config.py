@@ -7,11 +7,13 @@ FONTS_DIR  = os.path.join(ASSETS_DIR, "fonts")
 MEDIA_DIR  = os.path.join(ROOT_DIR, "media")
 
 # ── Jendela
+# Default 1280x720 agar muat di layar 720p / laptop 1366x768 (jendela yang lebih
+# tinggi dari layar membuat GTK/Flutter gagal mendapat frame OpenGL ukuran penuh).
 WINDOW_TITLE  = "Bengkalis Kami — Budaya Kabupaten Bengkalis"
 WINDOW_W      = 1280
-WINDOW_H      = 760
-WINDOW_MIN_W  = 1024
-WINDOW_MIN_H  = 640
+WINDOW_H      = 720
+WINDOW_MIN_W  = 1100
+WINDOW_MIN_H  = 600
 
 # ── Mode kiosk
 KIOSK_FULLSCREEN    = False   # Ubah True untuk layar pameran
@@ -24,13 +26,9 @@ ADMIN_LONGPRESS_MS  = 3000    # Long-press logo untuk login admin
 CAROUSEL_INTERVAL_MS = 7000   # Ganti slide tiap 7 detik
 CAROUSEL_FADE_MS     = 600    # Durasi fade antar slide
 
-# ── Database (MySQL)
-DB_CONFIG = {
-    "host":     "127.0.0.1",
-    "user":     "root",
-    "password": "root",
-    "database": "Bengkalis_Kami",
-}
+# ── Database (MySQL) — satu sumber konfigurasi: database.py
+# (bisa dioverride lewat env BK_DB_HOST/PORT/USER/PASSWORD/NAME)
+from database import DB_CONFIG  # noqa: E402,F401
 
 # ── Kategori
 KATEGORI_LABEL = {

@@ -1,4 +1,14 @@
-"""ui/theme/colors.py – Design tokens warna Royal Melayu Riau."""
+"""ui/theme/colors.py – Design tokens warna Royal Melayu Riau.
+
+PENTING (Flet): warna 8-digit memakai format #AARRGGBB (alpha DI DEPAN),
+bukan #RRGGBBAA seperti CSS. Gunakan with_alpha() untuk menambah transparansi.
+"""
+
+
+def with_alpha(color: str, aa: str) -> str:
+    """Tambahkan alpha (hex 2 digit, mis. "40") ke warna "#RRGGBB" -> "#AARRGGBB"."""
+    return "#" + aa.upper() + color.lstrip("#")[-6:]
+
 
 # ── Latar & Permukaan
 BG_CREAM       = "#F7F1E3"
@@ -26,9 +36,9 @@ TEXT_ON_DARK   = "#F7F1E3"
 TEXT_ON_GOLD   = "#14201F"
 
 # ── Overlay (gradient di atas foto)
-OVERLAY_HEAVY  = "#0A252690"   # 56% opacity
-OVERLAY_MED    = "#0A252670"   # 44% opacity
-OVERLAY_LIGHT  = "#0A252640"   # 25% opacity
+OVERLAY_HEAVY  = "#900A2526"   # 56% opacity
+OVERLAY_MED    = "#700A2526"   # 44% opacity
+OVERLAY_LIGHT  = "#400A2526"   # 25% opacity
 
 # ── Utility
 WHITE  = "#FFFFFF"
@@ -36,6 +46,6 @@ BLACK  = "#000000"
 TRANSPARENT = "transparent"
 
 # ── Gradient stops (Flet memakai string warna biasa)
-GRAD_HERO_STOPS  = ["#0A252600", "#0A2526B0", "#0A2526F0"]
-GRAD_CARD_STOPS  = ["#0A252600", "#0A2526CC"]
-GRAD_SIDE_STOPS  = ["#0F3D3EFF", "#0A2526FF"]
+GRAD_HERO_STOPS  = ["#000A2526", "#B00A2526", "#F00A2526"]
+GRAD_CARD_STOPS  = ["#000A2526", "#CC0A2526"]
+GRAD_SIDE_STOPS  = ["#FF0F3D3E", "#FF0A2526"]

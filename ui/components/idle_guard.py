@@ -1,134 +1,158 @@
-"""ui/components/idle_guard.py – Kiosk idle timer: kembali ke beranda setelah idle."""
+"""ui/components/idle_guard.py – Kiosk idle timer: kembali ke beranda setelah idle.
+
+Satu thread pengawas ringan (cek tiap detik) membandingkan waktu interaksi
+terakhir. touch() hanya menyimpan timestamp, sehingga aman dipanggil di setiap
+event scroll/hover tanpa membuat thread/timer baru.
+"""
 from __future__ import annotations
+import logging
 import threading
+import time
 import flet as ft
 from app.config import IDLE_TIMEOUT_SEC, IDLE_WARNING_SEC
-from ui.theme.colors import PRIMARY_TEAL_DK, ACCENT_GOLD, WHITE, BG_CREAM
+from ui.theme.colors import PRIMARY_TEAL_DK, ACCENT_GOLD, WHITE, TEXT_ON_DARK, with_alpha
+
+log = logging.getLogger("bengkalis")
 
 
 class IdleGuard:
     """
-    Reset timer saat ada interaksi. Setelah IDLE_TIMEOUT_SEC tanpa
-    interaksi, panggil on_idle (kembali ke beranda).
-    Tampilkan peringatan IDLE_WARNING_SEC sebelum timeout.
+    Reset timer saat ada interaksi. Setelah IDLE_TIMEOUT_SEC tanpa interaksi,
+    panggil on_idle (kembali ke beranda). Tampilkan peringatan
+    IDLE_WARNING_SEC sebelum timeout.
     """
 
-    def __init__(self, page: ft.Page, on_idle, on_warning=None):
-        self.page       = page
-        self.on_idle    = on_idle
-        self.on_warning = on_warning
-        self._timer: threading.Timer | None     = None
-        self._warn_timer: threading.Timer | None = None
-        self._warned    = False
-        self._active    = True
-        self._reset()
+    def __init__(self, page: ft.Page, on_idle, on_warning=None,
+                 timeout_sec: float = IDLE_TIMEOUT_SEC,
+                 warning_sec: float = IDLE_WARNING_SEC,
+                 tick_sec: float = 1.0):
+        self.page        = page
+        self.on_idle     = on_idle
+        self.on_warning  = on_warning
+        self.timeout_sec = timeout_sec
+        self.warning_sec = warning_sec
+        self._tick       = tick_sec
+        self._last       = time.monotonic()
+        self._warned     = False
+        self._active     = True
+        self._stop_evt   = threading.Event()
+        self._warning_overlay: ft.Control | None = None
+        self._thread = threading.Thread(target=self._loop, name="idle-guard",
+                                        daemon=True)
+        self._thread.start()
 
+    # ── API publik
     def touch(self) -> None:
-        """Panggil ini setiap ada interaksi pengguna."""
-        if not self._active:
-            return
-        self._warned = False
-        self._dismiss_warning()
-        self._reset()
+        """Panggil setiap ada interaksi pengguna (murah: hanya set timestamp)."""
+        self._last = time.monotonic()
+        if self._warned:
+            self._warned = False
+            self._dismiss_warning()
 
     def stop(self) -> None:
-        """Hentikan idle guard (saat admin login)."""
+        """Hentikan idle guard (mis. saat admin login)."""
         self._active = False
-        self._cancel()
+        self._dismiss_warning()
 
     def start(self) -> None:
         """Aktifkan kembali idle guard."""
         self._active = True
-        self._reset()
+        self._last = time.monotonic()
+        self._warned = False
+
+    def shutdown(self) -> None:
+        """Matikan thread pengawas (saat aplikasi ditutup)."""
+        self._stop_evt.set()
 
     # ── Internal
-    def _reset(self) -> None:
-        self._cancel()
+    def check(self, now: float | None = None) -> str | None:
+        """Satu putaran pengecekan. Mengembalikan 'warning' / 'idle' / None.
+        Dipisah dari _loop agar bisa diuji tanpa menunggu waktu nyata."""
         if not self._active:
-            return
-        warn_secs = IDLE_TIMEOUT_SEC - IDLE_WARNING_SEC
-        self._warn_timer = threading.Timer(warn_secs, self._do_warning)
-        self._warn_timer.daemon = True
-        self._warn_timer.start()
-        self._timer = threading.Timer(IDLE_TIMEOUT_SEC, self._do_idle)
-        self._timer.daemon = True
-        self._timer.start()
+            return None
+        elapsed = (now if now is not None else time.monotonic()) - self._last
+        if elapsed >= self.timeout_sec:
+            self._warned = False
+            self._dismiss_warning()
+            self._last = time.monotonic()
+            self._safe(self.on_idle)
+            return "idle"
+        if elapsed >= self.timeout_sec - self.warning_sec and not self._warned:
+            self._warned = True
+            self._safe(self.on_warning or self._show_default_warning)
+            return "warning"
+        return None
 
-    def _cancel(self) -> None:
-        for t in (self._timer, self._warn_timer):
-            if t:
-                t.cancel()
-        self._timer = self._warn_timer = None
+    def _loop(self) -> None:
+        while not self._stop_evt.wait(self._tick):
+            try:
+                self.check()
+            except Exception:
+                log.exception("IdleGuard: error di thread pengawas")
 
-    def _do_warning(self) -> None:
-        if not self._active or self._warned:
-            return
-        self._warned = True
-        if self.on_warning:
-            self.on_warning()
-        else:
-            self._show_default_warning()
-
-    def _do_idle(self) -> None:
-        if self._active:
-            self.on_idle()
+    @staticmethod
+    def _safe(fn) -> None:
+        try:
+            fn()
+        except Exception:
+            log.exception("IdleGuard: callback %r gagal", fn)
 
     def _show_default_warning(self) -> None:
         """Tampilkan overlay peringatan di halaman."""
-        warn_overlay = ft.Container(
+        pw = int(self.page.width or 1280)
+        ph = int(self.page.height or 720)
+        box = ft.Container(
             content=ft.Column([
-                ft.Text("Kembali ke Beranda",
-                        font_family="PlayfairDisplay",
-                        size=28, color=WHITE,
-                        weight=ft.FontWeight.BOLD,
+                ft.Text("Kembali ke Beranda", font_family="PlayfairDisplay",
+                        size=28, color=WHITE, weight=ft.FontWeight.BOLD,
                         text_align=ft.TextAlign.CENTER),
-                ft.Text(f"Halaman akan berpindah dalam {IDLE_WARNING_SEC} detik",
-                        font_family="PlusJakartaSans",
-                        size=18, color="#F7F1E3CC",
+                ft.Text(f"Halaman akan berpindah dalam {int(self.warning_sec)} detik",
+                        font_family="PlusJakartaSans", size=18,
+                        color=with_alpha(TEXT_ON_DARK, "E0"),
                         text_align=ft.TextAlign.CENTER),
-                ft.Container(height=16),
+                ft.Container(height=8),
                 ft.FilledButton(
-                    "Tetap di sini",
-                    on_click=lambda _: (self.touch(),
-                                        self._dismiss_warning()),
-                    bgcolor=ACCENT_GOLD,
-                    color="#14201F",
-                    height=56,
+                    "Tetap di sini", on_click=lambda _: self.touch(),
+                    bgcolor=ACCENT_GOLD, color="#14201F", height=56,
                     style=ft.ButtonStyle(
-                        shape=ft.RoundedRectangleBorder(radius=10)),
-                ),
-            ],
-                alignment=ft.MainAxisAlignment.CENTER,
-                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
-                spacing=12,
-            ),
-            bgcolor="#0A2526E8",
-            alignment=ft.Alignment.CENTER,
-            expand=True,
+                        shape=ft.RoundedRectangleBorder(radius=10))),
+            ], spacing=12, tight=True,
+               horizontal_alignment=ft.CrossAxisAlignment.CENTER),
+            padding=36, border_radius=16,
+            bgcolor=PRIMARY_TEAL_DK,
         )
-        self._warning_overlay = warn_overlay
-        self.page.overlay.append(warn_overlay)
+        self._warning_overlay = ft.Stack([
+            ft.Container(bgcolor=with_alpha(PRIMARY_TEAL_DK, "E8"),
+                         left=0, top=0, right=0, bottom=0),
+            ft.Container(content=box, alignment=ft.Alignment.CENTER,
+                         left=0, top=0, right=0, bottom=0),
+        ], width=pw, height=ph)
+        self.page.overlay.append(self._warning_overlay)
         self.page.update()
 
     def _dismiss_warning(self) -> None:
-        if hasattr(self, "_warning_overlay"):
-            try:
-                self.page.overlay.remove(self._warning_overlay)
-                self.page.update()
-            except Exception:
-                pass
+        ov, self._warning_overlay = self._warning_overlay, None
+        if ov is None:
+            return
+        try:
+            self.page.overlay.remove(ov)
+            self.page.update()
+        except ValueError:
+            pass
+        except Exception:
+            log.exception("IdleGuard: gagal menutup peringatan")
 
 
 class IdleWrapper(ft.GestureDetector):
-    """Bungkus seluruh konten halaman untuk menangkap semua gesture."""
+    """Bungkus konten halaman untuk menangkap tap / scroll / gerak mouse."""
 
     def __init__(self, content: ft.Control, idle_guard: IdleGuard):
         self._guard = idle_guard
         super().__init__(
             content=content,
             on_tap=self._touch,
-            on_pan_start=self._touch,
             on_scroll=self._touch,
+            on_hover=self._touch,
             expand=True,
         )
 

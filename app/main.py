@@ -1,5 +1,6 @@
-"""app/main.py – Entry point aplikasi Flet "Bengkalis Kami"."""
+"""app/main.py – Entry point aplikasi Flet 1.1.3 "Bengkalis Kami"."""
 from __future__ import annotations
+import logging
 import os
 import sys
 
@@ -10,38 +11,50 @@ if _ROOT not in sys.path:
 
 import flet as ft
 
-from app.config import (WINDOW_TITLE, WINDOW_W, WINDOW_H, WINDOW_MIN_W,
-                         WINDOW_MIN_H, KIOSK_FULLSCREEN, ASSETS_DIR, FONTS_DIR)
-from ui.theme.colors import BG_CREAM, PRIMARY_TEAL
-from ui.components.top_bar import TopBar
-from ui.components.idle_guard import IdleGuard, IdleWrapper
-from ui.pages.admin_login import AdminLoginOverlay
+from app.config import (
+    ASSETS_DIR,
+    FONTS_DIR,
+    KIOSK_FULLSCREEN,
+    WINDOW_H,
+    WINDOW_MIN_H,
+    WINDOW_MIN_W,
+    WINDOW_TITLE,
+    WINDOW_W,
+)
 from app.router import Router
-from services.image_service import pregenerate_placeholders
+from services.image_service import audit_missing_images, pregenerate_placeholders
+from ui.components.idle_guard import IdleGuard, IdleWrapper
+from ui.components.top_bar import TopBar
+from ui.pages.admin_login import AdminLoginOverlay
+from ui.theme.colors import BG_CREAM
 
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(levelname)s [%(name)s] %(message)s",
+)
+log = logging.getLogger("bengkalis")
 
 # ── Daftarkan font lokal
 FONT_MAP = {
-    "PlayfairDisplay":        os.path.join(FONTS_DIR, "PlayfairDisplay.ttf"),
+    "PlayfairDisplay": os.path.join(FONTS_DIR, "PlayfairDisplay.ttf"),
     "PlayfairDisplay-Italic": os.path.join(FONTS_DIR, "PlayfairDisplay-Italic.ttf"),
-    "PlusJakartaSans":        os.path.join(FONTS_DIR, "PlusJakartaSans.ttf"),
+    "PlusJakartaSans": os.path.join(FONTS_DIR, "PlusJakartaSans.ttf"),
 }
 
 
 def main(page: ft.Page) -> None:
-    # ── Setup halaman
-    page.title        = WINDOW_TITLE
-    page.bgcolor      = BG_CREAM
-    page.padding      = 0
-    page.spacing      = 0
+    """Inisialisasi halaman utama aplikasi Flet 1.1.3 Bengkalis Kami."""
+    page.title = WINDOW_TITLE
+    page.bgcolor = BG_CREAM
+    page.theme_mode = ft.ThemeMode.LIGHT
+    page.padding = 0
+    page.spacing = 0
 
-    page.window = ft.Window(
-        width=WINDOW_W,
-        height=WINDOW_H,
-        min_width=WINDOW_MIN_W,
-        min_height=WINDOW_MIN_H,
-        full_screen=KIOSK_FULLSCREEN,
-    )
+    page.window.width = WINDOW_W
+    page.window.height = WINDOW_H
+    page.window.min_width = WINDOW_MIN_W
+    page.window.min_height = WINDOW_MIN_H
+    page.window.full_screen = KIOSK_FULLSCREEN
 
     # ── Daftarkan font (lokal, berjalan offline)
     registered: dict[str, str] = {}
@@ -49,21 +62,28 @@ def main(page: ft.Page) -> None:
         if os.path.isfile(path):
             registered[name] = path
         else:
-            print(f"[warn] Font tidak ditemukan: {path}, pakai fallback sistem.")
+            log.warning("Font tidak ditemukan: %s, pakai fallback sistem.", path)
     if registered:
         page.fonts = registered
 
-    # ── Pre-generate placeholder images
+    # ── Pre-generate placeholder bermotif Tumpal & audit gambar hilang saat startup
     try:
-        pregenerate_placeholders()
+        pregenerate_placeholders(force=True)
+        audit_missing_images()
     except Exception as e:
-        print(f"[warn] Placeholder generation: {e}")
+        log.warning("Inisialisasi pipeline gambar: %s", e)
+
+    # ── FilePicker global untuk unggah gambar di Panel Admin
+    file_picker = ft.FilePicker()
+    page.services.append(file_picker)
 
     # ── Layout utama
-    # Area konten yang bisa di-scroll
-    main_area   = ft.Column(spacing=0, scroll=None,
-                              horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
-    scroll_col  = ft.Column(
+    main_area = ft.Column(
+        spacing=0,
+        scroll=None,
+        horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+    )
+    scroll_col = ft.Column(
         controls=[main_area],
         spacing=0,
         scroll=ft.ScrollMode.AUTO,
@@ -71,18 +91,22 @@ def main(page: ft.Page) -> None:
         horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
     )
 
-    # ── Router (inisialisasi dulu — TopBar dan AdminOverlay butuh referensinya)
-    # Placeholder top_bar untuk router; akan diganti setelah TopBar dibuat
     _placeholder_tb = ft.Container()
-    router = Router(page, _placeholder_tb, main_area, scroll_col)
+    router = Router(page, _placeholder_tb, main_area, scroll_col, file_picker=file_picker)
 
-    # ── Admin login overlay
+    # ── Idle guard (kiosk mode: kembali ke beranda setelah 60 detik idle)
+    idle = IdleGuard(page, on_idle=router.go_idle_home)
+    router.set_idle_guard(idle)
+
+    # ── Admin login overlay (wajib username + password)
     admin_overlay = AdminLoginOverlay(
         page=page,
         on_success=lambda admin: router.go_admin_panel(admin),
+        idle_guard=idle,
     )
+    router.set_admin_login_overlay(admin_overlay)
 
-    # ── Top bar (sambungkan langsung)
+    # ── Top bar publik
     top_bar = TopBar(
         active_key="beranda",
         on_home=router.go_home,
@@ -91,51 +115,62 @@ def main(page: ft.Page) -> None:
         on_fullscreen=_toggle_fullscreen(page),
         on_admin_login=admin_overlay.show,
     )
-    # Sambungkan top_bar ke router
     router._top_bar = top_bar
-
-    # ── Idle guard (kiosk mode)
-    idle = IdleGuard(page, on_idle=router.go_home)
-    router.set_idle_guard(idle)
 
     # ── Bungkus konten dengan IdleWrapper
     wrapped_scroll = IdleWrapper(content=scroll_col, idle_guard=idle)
 
-    # ── Pasang ke page
     page.add(
-        ft.Column([
-            top_bar,
-            wrapped_scroll,
-        ], spacing=0, expand=True,
-           horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
+        ft.Column(
+            [
+                top_bar,
+                wrapped_scroll,
+            ],
+            spacing=0,
+            expand=True,
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+        )
     )
 
     # ── Tampilkan beranda
     router.go_home()
 
-    # ── Keyboard shortcut: F11 fullscreen, Escape kembali
-    def on_keyboard(e: ft.KeyboardEvent):
-        idle.touch()
-        if e.key == "F11":
+    # ── Keyboard shortcut: Ctrl+Shift+A (Login Admin), F11 (Fullscreen), Escape (Kembali)
+    def on_keyboard(e: ft.KeyboardEvent) -> None:
+        if not router.is_admin_route and not admin_overlay.is_open:
+            idle.touch()
+        key_up = (e.key or "").upper()
+        if e.ctrl and e.shift and key_up == "A":
+            if router._admin and router.is_admin_route:
+                return
+            admin_overlay.show()
+        elif e.key == "F11":
             _toggle_fullscreen(page)()
         elif e.key == "Escape":
-            router.go_back()
+            if admin_overlay.is_open:
+                admin_overlay.close()
+            elif not router.is_admin_route:
+                router.go_back()
 
     page.on_keyboard_event = on_keyboard
 
-    # ── Resize: rebuild grid
-    def on_resize(e):
-        idle.touch()
+    # ── Resize: rebuild grid pada perubahan breakpoint
+    def on_resize(_=None) -> None:
+        if not router.is_admin_route:
+            idle.touch()
+            router.on_resize()
+
     page.on_resize = on_resize
 
 
 def _toggle_fullscreen(page: ft.Page):
-    def toggle():
+    def toggle() -> None:
         try:
             page.window.full_screen = not page.window.full_screen
             page.update()
         except Exception:
             pass
+
     return toggle
 
 

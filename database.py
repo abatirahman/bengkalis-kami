@@ -17,6 +17,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import threading
 import webbrowser
 
 import mysql.connector
@@ -24,13 +25,76 @@ import mysql.connector
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MEDIA_DIR = os.path.join(BASE_DIR, "media")
 
-# Konfigurasi koneksi MySQL
+# Konfigurasi koneksi MySQL (bisa dioverride lewat environment variable,
+# mis. BK_DB_HOST, BK_DB_PORT, BK_DB_USER, BK_DB_PASSWORD, BK_DB_NAME, BK_DB_SOCKET)
 DB_CONFIG = {
-    "host": "127.0.0.1",
-    "user": "root",
-    "password": "root",
-    "database": "Bengkalis_Kami",
+    "host": os.environ.get("BK_DB_HOST", "127.0.0.1"),
+    "port": int(os.environ.get("BK_DB_PORT", "3306")),
+    "user": os.environ.get("BK_DB_USER", "root"),
+    "password": os.environ.get("BK_DB_PASSWORD", "root"),
+    "database": os.environ.get("BK_DB_NAME", "Bengkalis_Kami"),
+    "connection_timeout": 5,
 }
+_LOCAL_SOCK = os.environ.get(
+    "BK_DB_SOCKET", os.path.join(BASE_DIR, ".testdb", "mysql.sock")
+)
+
+
+class DatabaseUnavailableError(RuntimeError):
+    """Dilempar saat server MySQL tidak bisa dihubungi / database tidak siap."""
+
+
+def _connect_with_db_creation(cfg: dict):
+    """Hubungkan ke MySQL; buat database secara otomatis bila belum ada (errno 1049)."""
+    try:
+        return mysql.connector.connect(**cfg)
+    except mysql.connector.Error as e:
+        if getattr(e, "errno", None) != 1049:  # 1049 = unknown database
+            raise
+        nama = cfg.pop("database")
+        tmp = mysql.connector.connect(**cfg)
+        cur = tmp.cursor()
+        cur.execute(f"CREATE DATABASE IF NOT EXISTS `{nama}` CHARACTER SET utf8mb4")
+        cur.close()
+        tmp.close()
+        return mysql.connector.connect(database=nama, **cfg)
+
+
+def _koneksi_baru():
+    """Buka koneksi MySQL baru; buat database bila belum ada.
+    Jika TCP gagal dan terdapat socket lokal (.testdb/mysql.sock), gunakan unix_socket.
+    Error koneksi dibungkus DatabaseUnavailableError dengan pesan yang jelas."""
+    cfg = dict(DB_CONFIG)
+    if os.environ.get("BK_DB_SOCKET") and os.path.exists(_LOCAL_SOCK):
+        sock_cfg = {
+            "unix_socket": _LOCAL_SOCK,
+            "user": cfg["user"],
+            "password": cfg["password"],
+            "database": cfg["database"],
+        }
+        try:
+            return _connect_with_db_creation(sock_cfg)
+        except mysql.connector.Error:
+            pass
+    try:
+        return _connect_with_db_creation(dict(cfg))
+    except mysql.connector.Error as tcp_err:
+        if os.path.exists(_LOCAL_SOCK):
+            for pw in (cfg["password"], ""):
+                try:
+                    sock_cfg = {
+                        "unix_socket": _LOCAL_SOCK,
+                        "user": cfg["user"],
+                        "password": pw,
+                        "database": cfg["database"],
+                    }
+                    return _connect_with_db_creation(sock_cfg)
+                except mysql.connector.Error:
+                    continue
+        raise DatabaseUnavailableError(
+            f"Tidak bisa terhubung ke MySQL di {DB_CONFIG['host']}:{DB_CONFIG['port']} "
+            f"(database '{DB_CONFIG['database']}', user '{DB_CONFIG['user']}'): {tcp_err}"
+        ) from tcp_err
 
 # tipe kolom: str = teks pendek, int = angka, text = teks panjang, video = file/URL video
 KATEGORI = {
@@ -170,20 +234,73 @@ class Database:
 
     def __init__(self):
         os.makedirs(MEDIA_DIR, exist_ok=True)
-        self.conn = mysql.connector.connect(**DB_CONFIG)
-        self.conn.autocommit = False
+        self._local = threading.local()   # satu koneksi per thread
+        self._pastikan_skema()
         self._pastikan_tabel_galeri()
         self._migrasi_galeri()
         self._isi_awal()
+
+    @property
+    def conn(self):
+        """Koneksi milik thread pemanggil (dibuat bila belum ada)."""
+        c = getattr(self._local, "conn", None)
+        if c is None:
+            c = _koneksi_baru()
+            c.autocommit = False
+            self._local.conn = c
+        return c
+
+    @conn.setter
+    def conn(self, value):
+        self._local.conn = value
 
     def _get_cursor(self):
         """Buat cursor dictionary; reconnect kalau koneksi terputus."""
         try:
             self.conn.ping(reconnect=True, attempts=3, delay=1)
         except mysql.connector.Error:
-            self.conn = mysql.connector.connect(**DB_CONFIG)
-            self.conn.autocommit = False
+            self._local.conn = None
         return self.conn.cursor(dictionary=True)
+
+    def _pastikan_skema(self):
+        """Buat tabel utama bila belum ada (database kosong). Tabel yang sudah
+        dibuat lewat phpMyAdmin tidak diubah."""
+        ddl = [
+            """CREATE TABLE IF NOT EXISTS admin(
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                username VARCHAR(50) NOT NULL UNIQUE,
+                password VARCHAR(200) NOT NULL,
+                nama_lengkap VARCHAR(100) NOT NULL,
+                status VARCHAR(10) NOT NULL DEFAULT 'aktif'
+            ) ENGINE=InnoDB""",
+            """CREATE TABLE IF NOT EXISTS konten(
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                judul VARCHAR(200) NOT NULL,
+                deskripsi TEXT,
+                gambar VARCHAR(500)
+            ) ENGINE=InnoDB""",
+        ]
+        for kat, info in KATEGORI.items():
+            kolom = []
+            for nama, _, tipe in info["kolom"]:
+                sql_tipe = {"int": "INT NULL", "text": "TEXT NULL"}.get(tipe, "VARCHAR(500) NULL")
+                kolom.append(f"{nama} {sql_tipe}")
+            ddl.append(
+                f"CREATE TABLE IF NOT EXISTS {kat}("
+                f"konten_id INT PRIMARY KEY, {', '.join(kolom)}, "
+                f"FOREIGN KEY (konten_id) REFERENCES konten(id) "
+                f"ON DELETE CASCADE ON UPDATE CASCADE) ENGINE=InnoDB"
+            )
+        cur = self.conn.cursor()
+        try:
+            for stmt in ddl:
+                cur.execute(stmt)
+            self.conn.commit()
+        except mysql.connector.Error as e:
+            self.conn.rollback()
+            raise DatabaseUnavailableError(f"Gagal menyiapkan skema database: {e}") from e
+        finally:
+            cur.close()
 
     # ---- struktur tabel tambahan (tabel utama sudah ada di phpMyAdmin)
     def _pastikan_tabel_galeri(self):
@@ -263,10 +380,25 @@ class Database:
             return ""
         return path if os.path.isabs(path) else os.path.join(BASE_DIR, path)
 
-    def _objek(self, kat, row):
+    def _objek(self, kat, row, galeri=None):
         extra = {c: row[c] for c, _, _ in KATEGORI[kat]["kolom"]}
+        if galeri is None:
+            galeri = self.daftar_gambar(row["id"])
         return KELAS[kat](row["id"], row["judul"], row["deskripsi"], row["gambar"],
-                          galeri=self.daftar_gambar(row["id"]), **extra)
+                          galeri=galeri, **extra)
+
+    def _galeri_map(self, cur, ids):
+        """Ambil galeri banyak konten sekaligus -> {konten_id: [path, ...]}."""
+        peta = {}
+        if not ids:
+            return peta
+        fmt = ", ".join(["%s"] * len(ids))
+        cur.execute(
+            f"SELECT konten_id, path FROM konten_gambar WHERE konten_id IN ({fmt}) "
+            "ORDER BY urutan, id", list(ids))
+        for r in cur.fetchall():
+            peta.setdefault(r["konten_id"], []).append(r["path"])
+        return peta
 
     def daftar_gambar(self, konten_id):
         cur = self._get_cursor()
@@ -295,7 +427,9 @@ class Database:
                 param = [f"%{kata_kunci}%"] * 2
             sql += " ORDER BY k.judul"
             cur.execute(sql, param)
-            return [self._objek(kat, r) for r in cur.fetchall()]
+            rows = cur.fetchall()
+            peta = self._galeri_map(cur, [r["id"] for r in rows])
+            return [self._objek(kat, r, peta.get(r["id"], [])) for r in rows]
         finally:
             cur.close()
 
