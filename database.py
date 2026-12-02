@@ -21,20 +21,42 @@ import threading
 import webbrowser
 
 import mysql.connector
+from dotenv import load_dotenv
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 MEDIA_DIR = os.path.join(BASE_DIR, "media")
 
-# Konfigurasi koneksi MySQL (bisa dioverride lewat environment variable,
-# mis. BK_DB_HOST, BK_DB_PORT, BK_DB_USER, BK_DB_PASSWORD, BK_DB_NAME, BK_DB_SOCKET)
-DB_CONFIG = {
-    "host": os.environ.get("BK_DB_HOST", "127.0.0.1"),
-    "port": int(os.environ.get("BK_DB_PORT", "3306")),
-    "user": os.environ.get("BK_DB_USER", "root"),
-    "password": os.environ.get("BK_DB_PASSWORD", "root"),
-    "database": os.environ.get("BK_DB_NAME", "Bengkalis_Kami"),
-    "connection_timeout": 5,
-}
+load_dotenv(os.path.join(BASE_DIR, ".env"))
+
+
+def _load_db_config() -> dict:
+    """Muat konfigurasi koneksi MySQL dari environment variable / .env tanpa default kredensial."""
+    required_non_empty = ("BK_DB_HOST", "BK_DB_PORT", "BK_DB_USER", "BK_DB_NAME")
+    missing = [k for k in required_non_empty if not os.environ.get(k, "").strip()]
+    if os.environ.get("BK_DB_PASSWORD") is None:
+        missing.append("BK_DB_PASSWORD")
+    if missing:
+        raise RuntimeError(
+            "Konfigurasi database belum lengkap. Environment variable berikut wajib diisi "
+            f"(salin .env.example menjadi .env): {', '.join(missing)}"
+        )
+    try:
+        port = int(os.environ["BK_DB_PORT"].strip())
+    except ValueError as err:
+        raise RuntimeError(
+            f"BK_DB_PORT harus berupa angka port yang valid, diterima: {os.environ['BK_DB_PORT']!r}"
+        ) from err
+    return {
+        "host": os.environ["BK_DB_HOST"].strip(),
+        "port": port,
+        "user": os.environ["BK_DB_USER"].strip(),
+        "password": os.environ["BK_DB_PASSWORD"],
+        "database": os.environ["BK_DB_NAME"].strip(),
+        "connection_timeout": 5,
+    }
+
+
+DB_CONFIG = _load_db_config()
 _LOCAL_SOCK = os.environ.get(
     "BK_DB_SOCKET", os.path.join(BASE_DIR, ".testdb", "mysql.sock")
 )
@@ -364,9 +386,16 @@ class Database:
         try:
             cur.execute("SELECT 1 FROM admin LIMIT 1")
             if not cur.fetchone():
+                initial_pw = os.environ.get("BK_ADMIN_PASSWORD", "").strip()
+                if not initial_pw:
+                    initial_pw = secrets.token_urlsafe(12)
+                    print(
+                        f"[Bengkalis Kami] Admin awal dibuat: username='admin', password='{initial_pw}' "
+                        "(simpan password ini dan segera ubah di panel Admin)."
+                    )
                 cur.execute(
                     "INSERT INTO admin(username, password, nama_lengkap, status) VALUES (%s, %s, %s, 'aktif')",
-                    ("admin", hash_password("admin123"), "Administrator"),
+                    ("admin", hash_password(initial_pw), "Administrator"),
                 )
             cur.execute("SELECT 1 FROM konten LIMIT 1")
             if not cur.fetchone():

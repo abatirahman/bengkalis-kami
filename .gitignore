@@ -1,0 +1,43 @@
+# Virtual environments
+env/
+env_linux/
+venv/
+.venv/
+
+# Local test/dev database
+.testdb/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.pyc
+.pytest_cache/
+.mypy_cache/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# SQLite leftovers, backups & logs
+*.db
+*.db.*
+*.sqlite
+*.sqlite3
+*.bak
+*.log
+
+# Generated image caches (keep assets/images/ tracked!)
+assets/images/hero/_cache/
+assets/images/placeholder/_cache/
+
+# IDE & editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini
