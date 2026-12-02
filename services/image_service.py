@@ -81,14 +81,10 @@ def resolve_path(rel_path: str | None) -> str | None:
     if not cleaned:
         return None
 
-    # Normalisasi separator Windows/Unix tanpa merusak spasi atau tanda kurung
-    norm = cleaned.replace("\\", "/")
-    if os.path.isabs(norm) and os.path.isfile(norm):
-        return os.path.abspath(norm)
     if os.path.isabs(cleaned) and os.path.isfile(cleaned):
         return os.path.abspath(cleaned)
 
-    rel_os = norm.lstrip("/").replace("/", os.sep)
+    rel_os = cleaned.lstrip("/").replace("/", os.sep)
     bname = os.path.basename(rel_os)
     candidates = [
         os.path.join(ROOT_DIR, rel_os),

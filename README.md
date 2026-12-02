@@ -1,23 +1,35 @@
 # Bengkalis Kami — Aplikasi Kiosk Budaya Kabupaten Bengkalis
 
-Aplikasi desktop galeri museum digital yang menampilkan warisan budaya Melayu Kabupaten Bengkalis. Dibangun dengan **Flet 1.1.3** (Python), terhubung ke database **MySQL / MariaDB (`Bengkalis_Kami`)**, dan dirancang untuk layar pameran **Lembaga Adat Melayu Riau (LAMR)**.
+Aplikasi desktop galeri museum digital yang menampilkan warisan budaya Melayu Kabupaten Bengkalis. Dibangun dengan **Flet 1.1.3** (Python) dan terhubung ke database **MySQL / MariaDB (`Bengkalis_Kami`)**.
 
 ---
 
 ## Cara Menjalankan
 
-```bash
-# Di Linux (menggunakan virtual environment env_linux)
-env_linux/bin/python -m app.main
+1. Buat dan aktifkan virtual environment Python di perangkat Anda:
 
-# Atau menjalankan main.py langsung
-env_linux/bin/python main.py
+```bash
+python3 -m venv .venv
+source .venv/bin/activate        # Linux / macOS
+# .venv\Scripts\activate         # Windows PowerShell/CMD
 ```
 
-**Di Windows:**
-```bat
-env\Scripts\pip install -r requirements.txt
-env\Scripts\python -m app.main
+2. Pasang dependensi:
+
+```bash
+pip install -r requirements.txt
+```
+
+3. Salin `.env.example` menjadi `.env` lalu isi konfigurasi MySQL Anda (`BK_DB_HOST`, `BK_DB_PORT`, `BK_DB_USER`, `BK_DB_PASSWORD`, `BK_DB_NAME`, dan opsional `BK_ADMIN_PASSWORD`):
+
+```bash
+cp .env.example .env
+```
+
+4. Jalankan aplikasi:
+
+```bash
+python -m app.main
 ```
 
 ---
@@ -33,8 +45,6 @@ bengkalis kami/
 ├── ui/
 │   ├── theme/
 │   │   ├── colors.py      # Design tokens warna tunggal (Royal Melayu Riau)
-│   │   ├── typography.py  # Skala tipografi (PlayfairDisplay & PlusJakartaSans)
-│   │   ├── spacing.py     # Skala spacing & radius
 │   │   └── effects.py     # Shadow, gradient, animasi
 │   ├── components/
 │   │   ├── hero_carousel.py   # Carousel hero full-bleed + sabuk Tumpal
@@ -69,7 +79,7 @@ bengkalis kami/
 │       ├── tradisi/       # Foto kategori Tradisi
 │       └── placeholder/   # Placeholder bermotif Tumpal / Pucuk Rebung (otomatis)
 ├── database.py            # Model OOP Konten & koneksi MySQL/MariaDB
-├── main.py                # Launcher utama menuju app.main
+├── .env.example           # Template konfigurasi environment database & admin
 └── requirements.txt       # Dependensi terkunci (flet==1.1.3)
 ```
 
@@ -80,10 +90,10 @@ bengkalis kami/
 Seluruh pengelolaan konten dan foto dilakukan langsung di dalam aplikasi **Flet** melalui **Panel Admin**:
 
 1. **Membuka Login Admin (Tersembunyi untuk Kiosk):**
-   - Tekan dan tahan (**long-press**) logo **"BK"** di pojok kiri atas selama 3 detik, **atau**
+   - Tekan dan tahan (**long-press**) logo di pojok kiri atas selama 3 detik, **atau**
    - Tekan pintasan keyboard **`Ctrl+Shift+A`**.
 2. **Masuk dengan Akun Admin:**
-   - Akun bawaan: `username = admin` | `password = admin123` (atau akun pengurus terdaftar).
+   - Gunakan akun pengurus terdaftar. Pada inisialisasi database pertama kali, password awal akun `admin` dibaca dari `BK_ADMIN_PASSWORD` di `.env` (atau dibuat acak dan dicetak sekali di terminal bila kosong).
 3. **Menambah / Mengubah Konten & Foto:**
    - Klik **Tambah Konten** atau tombol **Ubah** pada baris konten.
    - Pilih **Gambar Utama (Sampul)** dan **Foto Galeri Tambahan** melalui **`ft.FilePicker`** (atau pustaka lokal).
@@ -144,16 +154,3 @@ flet build windows --project "Bengkalis Kami" --description "Budaya Kabupaten Be
 | `ACCENT_MAROON` | `#8C2A2A` | Inti segitiga Tumpal, tombol Keluar & Hapus |
 | `BG_CREAM` | `#F7F1E3` | Latar halaman utama |
 | `SURFACE_IVORY` | `#FFFBF2` | Kartu cerita, panel form, kartu daftar |
-
----
-
-## Tim Pengembang
-
-| Nama | NIM |
-|---|---|
-| Fitrizalina | 6404250028 |
-| Farhan Ikhwan | 6404250057 |
-| Ikhwanul Fahmy | 6404250048 |
-
-**Dosen Pengampu:** Zuliar Effendi, M.Kom  
-**Program Studi:** Keamanan Sistem Informasi — Politeknik Negeri Bengkalis

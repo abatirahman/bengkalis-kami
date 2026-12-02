@@ -135,8 +135,6 @@ def buka_file(path):
     """Buka file/URL dengan aplikasi bawaan sistem (dipakai untuk memutar video)."""
     if str(path).lower().startswith(("http://", "https://")):
         webbrowser.open(path)
-    elif sys.platform.startswith("win"):
-        os.startfile(path)  # noqa
     elif sys.platform == "darwin":
         subprocess.Popen(["open", path])
     else:
