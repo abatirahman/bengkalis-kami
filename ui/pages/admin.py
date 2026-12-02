@@ -11,7 +11,7 @@ from typing import Any
 
 import flet as ft
 
-from app.config import KATEGORI_LABEL, KATEGORI_LIST
+from app.config import KATEGORI_LABEL, KATEGORI_LIST, get_logo_path
 from services.content_service import (
     change_admin_password,
     create_konten,
@@ -186,43 +186,48 @@ class AdminPanelView(ft.Column):
                 )
             )
 
-        brand_left = ft.Row(
-            [
+        admin_logo_path = get_logo_path()
+        brand_controls: list[ft.Control] = []
+        if admin_logo_path:
+            brand_controls.append(
                 ft.Container(
-                    content=ft.Text(
-                        "BK",
-                        font_family="PlayfairDisplay",
-                        size=20,
-                        weight=ft.FontWeight.BOLD,
-                        color=ACCENT_GOLD,
+                    content=ft.Image(
+                        src=admin_logo_path,
+                        width=44,
+                        height=44,
+                        fit=ft.BoxFit.COVER,
                     ),
                     width=44,
                     height=44,
                     bgcolor=with_alpha(WHITE, "18"),
                     border=ft.Border.all(1.5, ACCENT_GOLD),
                     border_radius=22,
-                    alignment=ft.Alignment.CENTER,
-                ),
-                ft.Column(
-                    [
-                        ft.Text(
-                            "Panel Admin — Bengkalis Kami",
-                            font_family="PlayfairDisplay",
-                            size=22,
-                            weight=ft.FontWeight.BOLD,
-                            color=WHITE,
-                        ),
-                        ft.Text(
-                            f"Pengurus Aktif: {self._admin.get('nama_lengkap', 'Administrator')} (@{self._admin.get('username', 'admin')})",
-                            font_family="PlusJakartaSans",
-                            size=13,
-                            color=ACCENT_GOLD,
-                        ),
-                    ],
-                    spacing=2,
-                    tight=True,
-                ),
-            ],
+                    clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+                )
+            )
+        brand_controls.append(
+            ft.Column(
+                [
+                    ft.Text(
+                        "Panel Admin — Bengkalis Kami",
+                        font_family="PlayfairDisplay",
+                        size=22,
+                        weight=ft.FontWeight.BOLD,
+                        color=WHITE,
+                    ),
+                    ft.Text(
+                        f"Pengurus Aktif: {self._admin.get('nama_lengkap', 'Administrator')} (@{self._admin.get('username', 'admin')})",
+                        font_family="PlusJakartaSans",
+                        size=13,
+                        color=ACCENT_GOLD,
+                    ),
+                ],
+                spacing=2,
+                tight=True,
+            )
+        )
+        brand_left = ft.Row(
+            brand_controls,
             spacing=12,
             tight=True,
         )

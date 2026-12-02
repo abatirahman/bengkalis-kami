@@ -1,7 +1,7 @@
-"""ui/components/top_bar.py – Top navigation bar: logo BK, kategori, pencarian, layar penuh."""
+"""ui/components/top_bar.py – Top navigation bar: logo, kategori, pencarian, layar penuh."""
 from __future__ import annotations
 import flet as ft
-from app.config import KATEGORI_LABEL
+from app.config import KATEGORI_LABEL, get_logo_path
 from ui.theme.colors import ACCENT_GOLD, PRIMARY_TEAL, PRIMARY_TEAL_DK, WHITE, with_alpha
 from ui.theme.effects import shadow_sm
 
@@ -50,45 +50,50 @@ class TopBar(ft.Container):
         self._init_active = active_key
 
         # ── Logo + judul (kiri) — tap ke Beranda, long-press ke Login Admin
-        logo_area = ft.GestureDetector(
-            content=ft.Row(
-                [
-                    ft.Container(
-                        content=ft.Text(
-                            "BK",
-                            font_family="PlayfairDisplay",
-                            size=20,
-                            weight=ft.FontWeight.BOLD,
-                            color=ACCENT_GOLD,
-                        ),
+        logo_path = get_logo_path()
+        logo_controls: list[ft.Control] = []
+        if logo_path:
+            logo_controls.append(
+                ft.Container(
+                    content=ft.Image(
+                        src=logo_path,
                         width=44,
                         height=44,
-                        bgcolor=PRIMARY_TEAL_DK,
-                        border=ft.Border.all(1.5, ACCENT_GOLD),
-                        border_radius=22,
-                        alignment=ft.Alignment.CENTER,
+                        fit=ft.BoxFit.COVER,
                     ),
-                    ft.Column(
-                        [
-                            ft.Text(
-                                "Bengkalis Kami",
-                                font_family="PlayfairDisplay",
-                                size=18,
-                                weight=ft.FontWeight.BOLD,
-                                color=WHITE,
-                            ),
-                            ft.Text(
-                                "Budaya Negeri Istimewa",
-                                font_family="PlusJakartaSans",
-                                size=12,
-                                weight=ft.FontWeight.W_600,
-                                color=ACCENT_GOLD,
-                            ),
-                        ],
-                        spacing=0,
-                        tight=True,
+                    width=44,
+                    height=44,
+                    bgcolor=PRIMARY_TEAL_DK,
+                    border=ft.Border.all(1.5, ACCENT_GOLD),
+                    border_radius=22,
+                    clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+                )
+            )
+        logo_controls.append(
+            ft.Column(
+                [
+                    ft.Text(
+                        "Bengkalis Kami",
+                        font_family="PlayfairDisplay",
+                        size=18,
+                        weight=ft.FontWeight.BOLD,
+                        color=WHITE,
+                    ),
+                    ft.Text(
+                        "Budaya Negeri Istimewa",
+                        font_family="PlusJakartaSans",
+                        size=12,
+                        weight=ft.FontWeight.W_600,
+                        color=ACCENT_GOLD,
                     ),
                 ],
+                spacing=0,
+                tight=True,
+            )
+        )
+        logo_area = ft.GestureDetector(
+            content=ft.Row(
+                logo_controls,
                 spacing=12,
                 tight=True,
             ),

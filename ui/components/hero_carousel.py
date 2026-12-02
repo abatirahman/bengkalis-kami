@@ -95,8 +95,8 @@ class HeroCarousel(ft.Column):
             ),
         )
 
-        # ── Layer 3: ornamen sudut & lencana identitas LAMR di kanan atas (menyeimbangkan komposisi)
-        lamr_crest = ft.Container(
+        # ── Layer 3: ornamen sudut & lencana identitas daerah di kanan atas (menyeimbangkan komposisi)
+        region_crest = ft.Container(
             right=_TEXT_LEFT,
             top=28,
             bgcolor=with_alpha(PRIMARY_TEAL_DK, "BF"),
@@ -107,7 +107,7 @@ class HeroCarousel(ft.Column):
                 [
                     ft.Container(width=8, height=8, bgcolor=ACCENT_GOLD, border_radius=4),
                     ft.Text(
-                        "LEMBAGA ADAT MELAYU RIAU  •  KABUPATEN BENGKALIS",
+                        "GALERI BUDAYA DIGITAL  •  KABUPATEN BENGKALIS",
                         font_family="PlusJakartaSans",
                         size=13,
                         weight=ft.FontWeight.BOLD,
@@ -226,7 +226,7 @@ class HeroCarousel(ft.Column):
                 overlay,
                 CornerOrnament(size=34, corner="top_left", left=20, top=18),
                 CornerOrnament(size=34, corner="top_right", right=20, top=18),
-                lamr_crest,
+                region_crest,
                 text_block,
                 prev_btn,
                 next_btn,

@@ -178,7 +178,7 @@ def build_home(page: ft.Page, router) -> ft.Column:
                             color=TEXT_SECONDARY,
                         ),
                         ft.Text(
-                            "Lembaga Adat Melayu Riau — Kabupaten Bengkalis",
+                            "Warisan Budaya Melayu — Kabupaten Bengkalis",
                             font_family="PlusJakartaSans",
                             size=15,
                             weight=ft.FontWeight.W_600,

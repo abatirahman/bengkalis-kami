@@ -2,6 +2,7 @@
 from __future__ import annotations
 import logging
 import flet as ft
+from app.config import get_logo_path
 from services.content_service import login_admin
 from ui.components.tumpal import CornerOrnament, tumpal_divider
 from ui.theme.colors import (
@@ -20,7 +21,7 @@ log = logging.getLogger("bengkalis")
 class AdminLoginOverlay:
     """Overlay login admin wajib (username + password).
 
-    Muncul melalui long-press pada logo 'BK' atau pintasan Ctrl+Shift+A.
+    Muncul melalui long-press pada logo di top bar atau pintasan Ctrl+Shift+A.
     Saat dialog terbuka, idle timer kiosk dijeda agar tidak tertutup otomatis.
     """
 
@@ -154,27 +155,55 @@ class AdminLoginOverlay:
         user_field.on_submit = lambda _: do_login()
         pass_field.on_submit = do_login
 
+        login_logo_path = get_logo_path()
+        header_left_controls: list[ft.Control] = []
+        if login_logo_path:
+            header_left_controls.append(
+                ft.Container(
+                    content=ft.Image(
+                        src=login_logo_path,
+                        width=44,
+                        height=44,
+                        fit=ft.BoxFit.COVER,
+                    ),
+                    width=44,
+                    height=44,
+                    bgcolor=PRIMARY_TEAL_DK,
+                    border=ft.Border.all(1.5, ACCENT_GOLD),
+                    border_radius=22,
+                    clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+                )
+            )
+        header_left_controls.append(
+            ft.Column(
+                [
+                    ft.Text(
+                        "Login Pengurus / Admin",
+                        font_family="PlayfairDisplay",
+                        size=28,
+                        weight=ft.FontWeight.BOLD,
+                        color=WHITE,
+                    ),
+                    ft.Text(
+                        "Galeri Budaya Digital — Bengkalis Kami",
+                        font_family="PlusJakartaSans",
+                        size=14,
+                        color=ACCENT_GOLD,
+                    ),
+                ],
+                spacing=2,
+                expand=True,
+            )
+        )
+
         inner_col = ft.Column(
             [
                 ft.Row(
                     [
-                        ft.Column(
-                            [
-                                ft.Text(
-                                    "Login Pengurus / Admin",
-                                    font_family="PlayfairDisplay",
-                                    size=28,
-                                    weight=ft.FontWeight.BOLD,
-                                    color=WHITE,
-                                ),
-                                ft.Text(
-                                    "Lembaga Adat Melayu Riau — Bengkalis Kami",
-                                    font_family="PlusJakartaSans",
-                                    size=14,
-                                    color=ACCENT_GOLD,
-                                ),
-                            ],
-                            spacing=2,
+                        ft.Row(
+                            header_left_controls,
+                            spacing=12,
+                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
                             expand=True,
                         ),
                         ft.IconButton(

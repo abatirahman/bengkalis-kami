@@ -6,6 +6,19 @@ ASSETS_DIR = os.path.join(ROOT_DIR, "assets")
 FONTS_DIR  = os.path.join(ASSETS_DIR, "fonts")
 MEDIA_DIR  = os.path.join(ROOT_DIR, "media")
 
+LOGO_BASENAME   = "logo"
+LOGO_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
+
+
+def get_logo_path() -> str | None:
+    """Kembalikan path file logo pertama yang ditemukan di assets/images/logo.<ext>, atau None."""
+    images_dir = os.path.join(ASSETS_DIR, "images")
+    for ext in LOGO_EXTENSIONS:
+        cand = os.path.join(images_dir, f"{LOGO_BASENAME}{ext}")
+        if os.path.isfile(cand):
+            return cand
+    return None
+
 # ── Jendela
 # Default 1280x720 agar muat di layar 720p / laptop 1366x768 (jendela yang lebih
 # tinggi dari layar membuat GTK/Flutter gagal mendapat frame OpenGL ukuran penuh).

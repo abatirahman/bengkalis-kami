@@ -1,6 +1,6 @@
 # Panduan Gambar & Foto — Bengkalis Kami
 
-Folder ini menyimpan seluruh aset foto konten budaya dan hero untuk aplikasi kiosk **Bengkalis Kami** (Lembaga Adat Melayu Riau — Kabupaten Bengkalis).
+Folder ini menyimpan seluruh aset foto konten budaya dan hero untuk aplikasi kiosk **Bengkalis Kami** (Galeri Budaya Digital — Kabupaten Bengkalis).
 
 ## Struktur Folder
 
