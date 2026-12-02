@@ -78,6 +78,44 @@ class TestHeroPipeline(unittest.TestCase):
             self.assertEqual(len(fb_selected), 5)
             self.assertTrue(fb_summary.endswith("(fallback)"))
 
+    def test_legacy_media_prefix_resolves_after_media_dir_removed(self):
+        """Reproduce post-cleanup regression: DB has 'media/foo.jpg', media/ is gone, file is in assets/images/."""
+        from services import image_service
+        from services.content_service import select_hero_items
+
+        with tempfile.TemporaryDirectory() as tmp:
+            kat_dir = os.path.join(tmp, "sejarah")
+            up_dir = os.path.join(tmp, "uploads")
+            hero_dir = os.path.join(tmp, "hero")
+            os.makedirs(kat_dir, exist_ok=True)
+            os.makedirs(up_dir, exist_ok=True)
+            os.makedirs(hero_dir, exist_ok=True)
+
+            kat_img = os.path.join(kat_dir, "legacy_sejarah.jpg")
+            up_img = os.path.join(up_dir, "legacy_upload.jpg")
+            Image.new("RGB", (1400, 900), (20, 60, 60)).save(kat_img, "JPEG")
+            Image.new("RGB", (800, 600), (140, 40, 40)).save(up_img, "JPEG")
+
+            orig_images_dir = image_service._IMAGES_DIR
+            orig_hero_dir = image_service._HERO_DIR
+            try:
+                image_service._IMAGES_DIR = tmp
+                image_service._HERO_DIR = hero_dir
+
+                self.assertEqual(image_service.resolve_path("media/legacy_sejarah.jpg"), os.path.abspath(kat_img))
+                self.assertEqual(image_service.resolve_path("media/legacy_upload.jpg"), os.path.abspath(up_img))
+
+                items = [
+                    SimpleNamespace(id=1, judul="Legacy Sejarah", kategori="sejarah", gambar="media/legacy_sejarah.jpg", hero_image=""),
+                    SimpleNamespace(id=2, judul="Legacy Upload", kategori="tradisi", gambar="media/legacy_upload.jpg", hero_image=""),
+                ]
+                selected, summary = select_hero_items(items=items, max_items=6, precache=False)
+                self.assertEqual(len(selected), 2)
+                self.assertEqual(summary, "hero: 2 used (1 sharp, 1 blurred-backdrop), 0 not featured")
+            finally:
+                image_service._IMAGES_DIR = orig_images_dir
+                image_service._HERO_DIR = orig_hero_dir
+
 
 if __name__ == "__main__":
     unittest.main()

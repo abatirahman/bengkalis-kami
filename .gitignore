@@ -27,9 +27,10 @@ __pycache__/
 *.bak
 *.log
 
-# Generated image caches (keep assets/images/ tracked!)
+# Generated image caches & admin library uploads (keep assets/images/ tracked!)
 assets/images/hero/_cache/
 assets/images/placeholder/_cache/
+assets/images/uploads/
 
 # IDE & editor files
 .vscode/

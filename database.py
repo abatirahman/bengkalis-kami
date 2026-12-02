@@ -24,7 +24,7 @@ import mysql.connector
 from dotenv import load_dotenv
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-MEDIA_DIR = os.path.join(BASE_DIR, "media")
+MEDIA_DIR = os.path.join(BASE_DIR, "assets", "images", "uploads")
 
 load_dotenv(os.path.join(BASE_DIR, ".env"))
 
@@ -577,50 +577,54 @@ class Database:
 
     # ---- media
     def daftar_media(self):
+        os.makedirs(MEDIA_DIR, exist_ok=True)
         return sorted(f for f in os.listdir(MEDIA_DIR) if os.path.isfile(os.path.join(MEDIA_DIR, f)))
 
     def simpan_media(self, sumber):
-        """Salin file ke folder media/ dan kembalikan path relatif (media/nama)."""
+        """Salin file ke folder assets/images/uploads/ dan kembalikan path relatifnya."""
         if not sumber:
             return ""
+        os.makedirs(MEDIA_DIR, exist_ok=True)
         asal = os.path.abspath(self.resolve(sumber))
         if not os.path.isfile(asal):
             raise FileNotFoundError("File tidak ditemukan:\n" + asal)
         nama = os.path.basename(asal)
         if os.path.dirname(asal) == os.path.abspath(MEDIA_DIR):
-            return f"media/{nama}"
+            return f"assets/images/uploads/{nama}"
         pangkal, ekstensi = os.path.splitext(nama)
         tujuan, i = os.path.join(MEDIA_DIR, nama), 1
         while os.path.exists(tujuan):
             tujuan = os.path.join(MEDIA_DIR, f"{pangkal}_{i}{ekstensi}")
             i += 1
         shutil.copy2(asal, tujuan)
-        return f"media/{os.path.basename(tujuan)}"
+        return f"assets/images/uploads/{os.path.basename(tujuan)}"
 
     def pemakaian_media(self, nama):
-        rel = f"media/{nama}"
+        rel_new = f"assets/images/uploads/{nama}"
+        rel_old = f"media/{nama}"
         cur = self._get_cursor()
         try:
-            cur.execute("SELECT COUNT(*) AS cnt FROM konten_gambar WHERE path=%s", (rel,))
+            cur.execute("SELECT COUNT(*) AS cnt FROM konten_gambar WHERE path IN (%s, %s)", (rel_new, rel_old))
             a = cur.fetchone()["cnt"]
-            cur.execute("SELECT COUNT(*) AS cnt FROM kesenian WHERE path_video=%s", (rel,))
+            cur.execute("SELECT COUNT(*) AS cnt FROM kesenian WHERE path_video IN (%s, %s)", (rel_new, rel_old))
             b = cur.fetchone()["cnt"]
             return a + b
         finally:
             cur.close()
 
     def hapus_media(self, nama):
-        rel = f"media/{nama}"
+        rel_new = f"assets/images/uploads/{nama}"
+        rel_old = f"media/{nama}"
         cur = self._get_cursor()
         try:
-            cur.execute("SELECT DISTINCT konten_id FROM konten_gambar WHERE path=%s", (rel,))
+            cur.execute("SELECT DISTINCT konten_id FROM konten_gambar WHERE path IN (%s, %s)", (rel_new, rel_old))
             ids = [r["konten_id"] for r in cur.fetchall()]
-            cur.execute("DELETE FROM konten_gambar WHERE path=%s", (rel,))
-            cur.execute("UPDATE konten SET gambar='' WHERE gambar=%s", (rel,))
+            cur.execute("DELETE FROM konten_gambar WHERE path IN (%s, %s)", (rel_new, rel_old))
+            cur.execute("UPDATE konten SET gambar='' WHERE gambar IN (%s, %s)", (rel_new, rel_old))
             for kid in ids:  # sampul = foto pertama yang tersisa
                 sisa = self.daftar_gambar(kid)
                 cur.execute("UPDATE konten SET gambar=%s WHERE id=%s", (sisa[0] if sisa else "", kid))
-            cur.execute("UPDATE kesenian SET path_video='' WHERE path_video=%s", (rel,))
+            cur.execute("UPDATE kesenian SET path_video='' WHERE path_video IN (%s, %s)", (rel_new, rel_old))
             self.conn.commit()
         except mysql.connector.Error:
             self.conn.rollback()

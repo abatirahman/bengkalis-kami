@@ -4,7 +4,7 @@ import os
 ROOT_DIR   = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS_DIR = os.path.join(ROOT_DIR, "assets")
 FONTS_DIR  = os.path.join(ASSETS_DIR, "fonts")
-MEDIA_DIR  = os.path.join(ROOT_DIR, "media")
+MEDIA_DIR  = os.path.join(ASSETS_DIR, "images", "uploads")
 
 LOGO_BASENAME   = "logo"
 LOGO_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")

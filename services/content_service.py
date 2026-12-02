@@ -174,7 +174,15 @@ def select_hero_items(
     for item in all_items:
         hero_raw = (getattr(item, "hero_image", "") or "").strip()
         main_raw = (getattr(item, "gambar", "") or "").strip()
-        src_path = hero_raw if (hero_raw and resolve_path(hero_raw)) else main_raw
+        cid = getattr(item, "id", None)
+        if hero_raw and resolve_path(hero_raw):
+            src_path = hero_raw
+        elif main_raw and resolve_path(main_raw):
+            src_path = main_raw
+        elif cid and resolve_path(f"assets/images/hero/{cid}.jpg"):
+            src_path = f"assets/images/hero/{cid}.jpg"
+        else:
+            src_path = main_raw
 
         dims = get_image_dimensions(src_path)
         if not dims:
@@ -588,6 +596,7 @@ def list_media_files() -> list[dict[str, Any]]:
         items.append(
             {
                 "name": nama,
+                "rel_path": f"assets/images/uploads/{nama}",
                 "full_path": full_p,
                 "size_kb": size_kb,
                 "used_count": used,

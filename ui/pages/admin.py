@@ -1358,7 +1358,7 @@ class AdminPanelView(ft.Column):
             for m in media_items:
                 if m["is_video"]:
                     continue
-                p = f"media/{m['name']}"
+                p = m.get("rel_path") or f"assets/images/uploads/{m['name']}"
                 rows.append(
                     ft.Container(
                         bgcolor=WHITE,

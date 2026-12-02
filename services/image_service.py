@@ -18,7 +18,6 @@ from app.config import (
     ASSETS_DIR,
     HERO_MIN_SHARP_EDGE,
     KATEGORI_LIST,
-    MEDIA_DIR,
     ROOT_DIR,
 )
 
@@ -90,10 +89,9 @@ def resolve_path(rel_path: str | None) -> str | None:
         os.path.join(ROOT_DIR, rel_os),
         os.path.join(ASSETS_DIR, rel_os),
         os.path.join(_IMAGES_DIR, rel_os),
+        os.path.join(_IMAGES_DIR, "uploads", bname),
         *[os.path.join(_IMAGES_DIR, kat, bname) for kat in KATEGORI_LIST],
         os.path.join(_HERO_DIR, bname),
-        os.path.join(MEDIA_DIR, rel_os),
-        os.path.join(MEDIA_DIR, bname),
     ]
     for cand in candidates:
         if os.path.isfile(cand):
