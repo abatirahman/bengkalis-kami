@@ -25,6 +25,7 @@ ADMIN_LONGPRESS_MS  = 3000    # Long-press logo untuk login admin
 # ── Carousel
 CAROUSEL_INTERVAL_MS = 7000   # Ganti slide tiap 7 detik
 CAROUSEL_FADE_MS     = 600    # Durasi fade antar slide
+HERO_MIN_SHARP_EDGE  = 1200   # Ambang resolusi sharp vs blurred-backdrop (>=1200px sharp)
 
 # ── Database (MySQL) — satu sumber konfigurasi: database.py
 # (bisa dioverride lewat env BK_DB_HOST/PORT/USER/PASSWORD/NAME)

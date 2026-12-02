@@ -5,18 +5,31 @@ assets/images/{category_slug}/, kelola akun admin, ubah password, dan media)
 wajib melewati modul ini agar UI tidak pernah mengakses database secara langsung.
 """
 from __future__ import annotations
+import logging
 import os
+import re
 import threading
 import time
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 from database import KATEGORI, KELAS, buka_file
 from services.db import DatabaseUnavailableError, get_db
-from services.image_service import copy_image_to_category, resolve_path
+from services.image_service import (
+    copy_hero_image_to_assets,
+    copy_image_to_category,
+    get_image_dimensions,
+    make_hero,
+    resolve_path,
+)
+
+log = logging.getLogger("bengkalis.content")
 
 __all__ = [
     "DatabaseUnavailableError",
     "clear_cache",
+    "extract_youtube_id",
+    "normalize_youtube_url",
     "get_kategori_meta",
     "get_all_konten",
     "list_all_konten",
@@ -25,6 +38,7 @@ __all__ = [
     "get_terbaru",
     "get_hitung",
     "get_featured",
+    "get_hero_featured",
     "create_konten",
     "update_konten",
     "delete_konten",
@@ -37,6 +51,7 @@ __all__ = [
     "list_media_files",
     "upload_media_files",
     "delete_media_file",
+    "open_external_media",
 ]
 
 CACHE_TTL_SEC = 20
@@ -119,7 +134,7 @@ def get_hitung() -> dict[str, int]:
 
 
 def get_featured(n: int = 6) -> list[Any]:
-    """Konten unggulan untuk hero carousel & bento grid (terbaru dulu)."""
+    """Konten unggulan untuk bento grid (terbaru dulu)."""
     from app.config import KATEGORI_LIST
 
     all_items: list[Any] = []
@@ -127,6 +142,141 @@ def get_featured(n: int = 6) -> list[Any]:
         all_items.extend(get_all_konten(kat))
     all_items.sort(key=lambda x: x.id or 0, reverse=True)
     return all_items[:n]
+
+
+def select_hero_items(
+    items: list[Any] | None = None,
+    max_items: int = 6,
+    sharp_threshold: int | None = None,
+    precache: bool = True,
+) -> tuple[list[Any], str]:
+    """Pilih maksimal 6 konten untuk Hero Carousel tanpa membuang gambar beresolusi rendah.
+
+    - Memprioritaskan resolusi tertinggi (sisi terpanjang), maksimal 1 per kategori dulu,
+      lalu mengisi sisa slot dengan resolusi tertinggi berikutnya (tie-break stabil).
+    - Jika seleksi utama kosong, fallback ke maksimal 5 item pertama yang gambarnya terbaca.
+    - Mencatat detail per-item pada level DEBUG dan 1 baris ringkasan pada level INFO.
+    """
+    from app.config import HERO_MIN_SHARP_EDGE, KATEGORI_LIST
+    from services.image_service import ensure_missing_heroes, get_or_build_hero_slide
+
+    threshold = HERO_MIN_SHARP_EDGE if sharp_threshold is None else sharp_threshold
+    if items is None:
+        all_items: list[Any] = []
+        for kat in KATEGORI_LIST:
+            all_items.extend(get_all_konten(kat))
+    else:
+        all_items = list(items)
+
+    candidates: list[tuple[Any, int, tuple[int, int], str, str]] = []
+    unreadable_count = 0
+
+    for item in all_items:
+        hero_raw = (getattr(item, "hero_image", "") or "").strip()
+        main_raw = (getattr(item, "gambar", "") or "").strip()
+        src_path = hero_raw if (hero_raw and resolve_path(hero_raw)) else main_raw
+
+        dims = get_image_dimensions(src_path)
+        if not dims:
+            unreadable_count += 1
+            log.debug(
+                "hero skip '%s' (id=%s, kat=%s): gambar tidak ditemukan/rusak (%r)",
+                getattr(item, "judul", ""),
+                getattr(item, "id", None),
+                getattr(item, "kategori", ""),
+                src_path,
+            )
+            continue
+
+        long_edge = max(dims)
+        mode = "sharp" if long_edge >= threshold else "blurred-backdrop"
+        candidates.append((item, long_edge, dims, mode, src_path))
+
+    # Urutkan deterministik: resolusi tertinggi dulu, lalu ID terbaru, lalu judul
+    candidates.sort(
+        key=lambda rec: (-rec[1], -(getattr(rec[0], "id", 0) or 0), getattr(rec[0], "judul", "") or "")
+    )
+
+    selected_recs: list[tuple[Any, int, tuple[int, int], str, str]] = []
+    used_ids: set[int] = set()
+    used_cats: set[str] = set()
+
+    # Pass 1: maksimal 1 per kategori
+    if max_items > 0:
+        for rec in candidates:
+            item = rec[0]
+            kat = getattr(item, "kategori", "")
+            if kat not in used_cats:
+                selected_recs.append(rec)
+                used_cats.add(kat)
+                used_ids.add(id(item))
+                if len(selected_recs) >= max_items:
+                    break
+
+    # Pass 2: isi sisa slot (jika < max_items) dengan resolusi tertinggi berikutnya
+    if max_items > 0 and len(selected_recs) < max_items:
+        for rec in candidates:
+            if id(rec[0]) in used_ids:
+                continue
+            selected_recs.append(rec)
+            used_ids.add(id(rec[0]))
+            if len(selected_recs) >= max_items:
+                break
+
+    is_fallback = False
+    if not selected_recs and candidates:
+        is_fallback = True
+        selected_recs = candidates[:5]
+        used_ids = {id(rec[0]) for rec in selected_recs}
+
+    for rec in candidates:
+        item, long_edge, dims, mode, src_path = rec
+        status = "featured" if id(item) in used_ids else "not featured (slot limit)"
+        log.debug(
+            "hero candidate '%s' (id=%s, kat=%s): path=%s size=%dx%d mode=%s status=%s",
+            getattr(item, "judul", ""),
+            getattr(item, "id", None),
+            getattr(item, "kategori", ""),
+            src_path,
+            dims[0],
+            dims[1],
+            mode,
+            status,
+        )
+
+    selected_items = [rec[0] for rec in selected_recs]
+    sharp_cnt = sum(1 for rec in selected_recs if rec[3] == "sharp")
+    blurred_cnt = sum(1 for rec in selected_recs if rec[3] == "blurred-backdrop")
+    not_featured = max(0, len(all_items) - len(selected_items))
+
+    summary = (
+        f"hero: {len(selected_items)} used ({sharp_cnt} sharp, {blurred_cnt} blurred-backdrop), "
+        f"{not_featured} not featured"
+    )
+    if is_fallback:
+        summary += " (fallback)"
+    log.info(summary)
+
+    # Render slide pertama agar siap instan, sisanya di background thread agar UI tidak terblokir
+    if precache and selected_recs:
+        first_item, _, _, _, first_src = selected_recs[0]
+        get_or_build_hero_slide(first_src, getattr(first_item, "id", None), sharp_threshold=threshold)
+        if len(selected_recs) > 1:
+            rest = [rec[0] for rec in selected_recs[1:]]
+            threading.Thread(
+                target=ensure_missing_heroes,
+                args=(rest,),
+                name="hero-precache",
+                daemon=True,
+            ).start()
+
+    return selected_items, summary
+
+
+def get_hero_featured(max_items: int = 6) -> list[Any]:
+    """Ambil maksimal 6 konten untuk Hero Carousel."""
+    selected, _summary = select_hero_items(max_items=max_items, precache=True)
+    return selected
 
 
 def _prepare_gallery_paths(
@@ -144,10 +294,54 @@ def _prepare_gallery_paths(
 
     saved_paths: list[str] = []
     for p in raw_list:
+        # Abaikan path placeholder relatif lama dari DB apabila file fisiknya belum diletakkan
+        norm_p = p.replace("\\", "/")
+        if not os.path.isabs(p) and norm_p.startswith(("assets/images/", "media/")) and not resolve_path(p):
+            continue
         rel = copy_image_to_category(p, kategori)
         if rel and rel not in saved_paths:
             saved_paths.append(rel)
     return saved_paths
+
+
+_YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
+_VIDEO_EXTS = (".mp4", ".avi", ".mkv", ".mov", ".webm", ".flv", ".wmv", ".m4v")
+
+
+def extract_youtube_id(url: str | None) -> str:
+    """Ambil ID video YouTube (11 karakter) dari berbagai format URL YouTube."""
+    if not url:
+        return ""
+    u = str(url).strip()
+    if not u.lower().startswith(("http://", "https://")):
+        return ""
+    parsed = urlparse(u)
+    host = parsed.netloc.lower().split(":")[0]
+    candidate = ""
+    if host in ("youtu.be", "www.youtu.be"):
+        candidate = parsed.path.lstrip("/").split("/")[0]
+    elif host.endswith(("youtube.com", "youtube-nocookie.com")):
+        if parsed.path == "/watch":
+            candidate = parse_qs(parsed.query).get("v", [""])[0]
+        else:
+            m = re.match(r"^/(?:embed|shorts|v|live)/([^/?&#]+)", parsed.path)
+            if m:
+                candidate = m.group(1)
+    return candidate if _YT_ID_RE.match(candidate) else ""
+
+
+def normalize_youtube_url(url: str | None) -> str:
+    """Validasi dan normalisasi tautan YouTube ke format https://www.youtube.com/watch?v=<ID>."""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        return ""
+    yt_id = extract_youtube_id(cleaned)
+    if not yt_id:
+        raise ValueError(
+            "Video kesenian tidak disimpan di lokal. Masukkan link YouTube yang valid "
+            "(contoh: https://www.youtube.com/watch?v=... atau https://youtu.be/...)."
+        )
+    return f"https://www.youtube.com/watch?v={yt_id}"
 
 
 def _parse_extra_fields(kategori: str, extra_raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -156,7 +350,6 @@ def _parse_extra_fields(kategori: str, extra_raw: dict[str, Any] | None) -> dict
         raise ValueError(f"Kategori '{kategori}' tidak valid.")
     raw = extra_raw or {}
     parsed: dict[str, Any] = {}
-    db = get_db()
 
     for col_name, col_label, col_type in KATEGORI[kategori]["kolom"]:
         val = raw.get(col_name)
@@ -170,16 +363,22 @@ def _parse_extra_fields(kategori: str, extra_raw: dict[str, Any] | None) -> dict
                 except ValueError as exc:
                     raise ValueError(f"{col_label} harus berupa angka bulat.") from exc
         elif col_type == "video":
-            if text_val and not text_val.lower().startswith(("http://", "https://")):
-                resolved = resolve_path(text_val)
-                if resolved:
-                    text_val = db.simpan_media(resolved)
-                else:
-                    raise FileNotFoundError(f"File video tidak ditemukan: {text_val}")
-            parsed[col_name] = text_val
+            # Video kesenian wajib berupa link YouTube (tidak pernah disalin/disimpan lokal)
+            parsed[col_name] = normalize_youtube_url(text_val)
         else:
             parsed[col_name] = text_val
     return parsed
+
+
+def _prepare_hero_path(hero_image: str) -> str:
+    """Salin gambar hero kustom ke assets/images/hero/ bila ada dan valid."""
+    cleaned = (hero_image or "").strip()
+    if not cleaned:
+        return ""
+    norm_p = cleaned.replace("\\", "/")
+    if not os.path.isabs(cleaned) and norm_p.startswith(("assets/images/", "media/")) and not resolve_path(cleaned):
+        return ""
+    return copy_hero_image_to_assets(cleaned)
 
 
 def create_konten(
@@ -189,8 +388,9 @@ def create_konten(
     main_image: str = "",
     extra_images: list[str] | None = None,
     extra_fields: dict[str, Any] | None = None,
+    hero_image: str = "",
 ) -> Any:
-    """Buat konten baru, salin gambar ke assets/images/{kategori}/, dan simpan ke DB."""
+    """Buat konten baru, salin gambar ke assets/images/{kategori}/, generate hero, dan simpan ke DB."""
     judul_clean = (judul or "").strip()
     desk_clean = (deskripsi or "").strip()
     if not judul_clean:
@@ -201,6 +401,7 @@ def create_konten(
         raise ValueError("Deskripsi / cerita konten wajib diisi.")
 
     galeri_saved = _prepare_gallery_paths(kategori, main_image, extra_images)
+    hero_saved = _prepare_hero_path(hero_image)
     extra_parsed = _parse_extra_fields(kategori, extra_fields)
     cover = galeri_saved[0] if galeri_saved else ""
 
@@ -211,10 +412,13 @@ def create_konten(
         desk_clean,
         cover,
         galeri=galeri_saved,
+        hero_image=hero_saved,
         **extra_parsed,
     )
     db = get_db()
     db.tambah(obj)
+    if cover and obj.id:
+        make_hero(cover, obj.id)
     clear_cache()
     return obj
 
@@ -228,8 +432,9 @@ def update_konten(
     extra_images: list[str] | None = None,
     extra_fields: dict[str, Any] | None = None,
     old_kategori: str | None = None,
+    hero_image: str = "",
 ) -> Any:
-    """Perbarui konten yang sudah ada (mendukung pergantian kategori)."""
+    """Perbarui konten yang sudah ada (mendukung pergantian kategori & gambar hero)."""
     if not konten_id:
         raise ValueError("ID konten tidak valid untuk pembaruan.")
     judul_clean = (judul or "").strip()
@@ -242,6 +447,7 @@ def update_konten(
         raise ValueError("Deskripsi / cerita konten wajib diisi.")
 
     galeri_saved = _prepare_gallery_paths(kategori, main_image, extra_images)
+    hero_saved = _prepare_hero_path(hero_image)
     extra_parsed = _parse_extra_fields(kategori, extra_fields)
     cover = galeri_saved[0] if galeri_saved else ""
 
@@ -252,6 +458,7 @@ def update_konten(
         desk_clean,
         cover,
         galeri=galeri_saved,
+        hero_image=hero_saved,
         **extra_parsed,
     )
     db = get_db()
@@ -275,6 +482,8 @@ def update_konten(
             cur.close()
 
     db.ubah(obj)
+    if cover and obj.id:
+        make_hero(cover, obj.id)
     clear_cache()
     return obj
 
@@ -389,12 +598,17 @@ def list_media_files() -> list[dict[str, Any]]:
 
 
 def upload_media_files(paths: list[str]) -> list[str]:
-    """Unggah/salin file ke folder media/."""
+    """Unggah/salin file gambar ke folder media/ (menolak file video agar hemat storage)."""
     db = get_db()
     saved: list[str] = []
     for p in paths:
-        if p:
-            saved.append(db.simpan_media(p))
+        if not p:
+            continue
+        if p.lower().endswith(_VIDEO_EXTS):
+            raise ValueError(
+                "File video tidak boleh disimpan di penyimpanan lokal. Gunakan link YouTube pada form Kesenian."
+            )
+        saved.append(db.simpan_media(p))
     clear_cache()
     return saved
 

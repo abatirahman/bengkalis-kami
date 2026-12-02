@@ -12,15 +12,22 @@ import time
 from urllib.parse import unquote
 
 import flet as ft
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
-from app.config import ASSETS_DIR, KATEGORI_LIST, MEDIA_DIR, ROOT_DIR
+from app.config import (
+    ASSETS_DIR,
+    HERO_MIN_SHARP_EDGE,
+    KATEGORI_LIST,
+    MEDIA_DIR,
+    ROOT_DIR,
+)
 
 log = logging.getLogger("bengkalis.image")
 
 _IMAGES_DIR = os.path.join(ASSETS_DIR, "images")
 _PLACEHOLDER_DIR = os.path.join(_IMAGES_DIR, "placeholder")
 _HERO_DIR = os.path.join(_IMAGES_DIR, "hero")
+_HERO_CACHE_DIR = os.path.join(_HERO_DIR, "_cache")
 
 # ── Palet tunggal: Royal Melayu Riau (Teal, Gold, Maroon, Cream)
 _TEAL = (15, 61, 62)       # #0F3D3E
@@ -82,12 +89,15 @@ def resolve_path(rel_path: str | None) -> str | None:
         return os.path.abspath(cleaned)
 
     rel_os = norm.lstrip("/").replace("/", os.sep)
+    bname = os.path.basename(rel_os)
     candidates = [
         os.path.join(ROOT_DIR, rel_os),
         os.path.join(ASSETS_DIR, rel_os),
         os.path.join(_IMAGES_DIR, rel_os),
+        *[os.path.join(_IMAGES_DIR, kat, bname) for kat in KATEGORI_LIST],
+        os.path.join(_HERO_DIR, bname),
         os.path.join(MEDIA_DIR, rel_os),
-        os.path.join(MEDIA_DIR, os.path.basename(rel_os)),
+        os.path.join(MEDIA_DIR, bname),
     ]
     for cand in candidates:
         if os.path.isfile(cand):
@@ -156,8 +166,289 @@ def copy_image_to_category(src_path: str, kategori: str) -> str:
     return f"assets/images/{kat_slug}/{candidate_name}"
 
 
-def _load_scaled_bytes(path: str, max_side: int) -> bytes | None:
-    """Baca gambar di disk, perkecil hingga sisi terpanjang <= max_side, cache bytes-nya."""
+_ASSET_CACHE_DIR = os.path.join(_PLACEHOLDER_DIR, "_cache")
+_path_src_cache: dict[tuple[str, float, int], str] = {}
+
+
+def get_image_dimensions(rel_path: str | None) -> tuple[int, int] | None:
+    """Kembalikan (width, height) setelah memperhitungkan orientasi EXIF, atau None jika tidak valid."""
+    p = resolve_path(rel_path)
+    if not p:
+        return None
+    try:
+        with Image.open(p) as im:
+            w, h = im.size
+            exif = im.getexif()
+            orientation = exif.get(274, 1) if exif else 1
+            if orientation in (5, 6, 7, 8):
+                return (h, w)
+            return (w, h)
+    except Exception:
+        return None
+
+
+def is_ratio_far_from_16_9(w: int, h: int) -> bool:
+    """True bila rasio gambar jauh dari 16:9 (mis. portrait atau persegi/square)."""
+    if w <= 0 or h <= 0:
+        return False
+    ratio = w / h
+    return ratio < 1.32 or ratio > 2.45
+
+
+def compose_hero_image(
+    im: Image.Image,
+    sharp_threshold: int = HERO_MIN_SHARP_EDGE,
+) -> tuple[Image.Image, str]:
+    """Komposisi slide hero 1920x1080 dari objek PIL Image.
+
+    - Menerapkan EXIF-transpose dan konversi ke RGB terlebih dahulu.
+    - Jika sisi terpanjang >= sharp_threshold (1200px): ImageOps.fit ke 1920x1080
+      dengan centering=(0.5, 0.3) -> mode 'sharp'.
+    - Jika sisi terpanjang < sharp_threshold: latar belakang gambar sama di-scale COVER
+      ke 1920x1080 + GaussianBlur(radius=30) + digelapkan 40%, lalu gambar asli di tengah
+      dengan CONTAIN (maks upscale 1.5x), sudut membulat & bayangan halus -> mode 'blurred-backdrop'.
+    """
+    transposed = ImageOps.exif_transpose(im)
+    if transposed.mode in ("RGBA", "LA") or (
+        transposed.mode == "P" and "transparency" in transposed.info
+    ):
+        base = Image.new("RGB", transposed.size, _TEAL_DK)
+        rgba = transposed.convert("RGBA")
+        base.paste(rgba, mask=rgba.split()[3])
+        im_rgb = base
+    else:
+        im_rgb = transposed.convert("RGB")
+
+    w, h = im_rgb.size
+    long_edge = max(w, h)
+    target_w, target_h = 1920, 1080
+
+    if long_edge >= sharp_threshold:
+        fitted = ImageOps.fit(
+            im_rgb,
+            (target_w, target_h),
+            method=Image.Resampling.LANCZOS,
+            centering=(0.5, 0.3),
+        )
+        return fitted, "sharp"
+
+    # Blurred-backdrop untuk gambar resolusi rendah (<1200px)
+    bg = ImageOps.fit(
+        im_rgb,
+        (target_w, target_h),
+        method=Image.Resampling.LANCZOS,
+        centering=(0.5, 0.5),
+    )
+    bg = bg.filter(ImageFilter.GaussianBlur(radius=30))
+    black = Image.new("RGB", (target_w, target_h), (0, 0, 0))
+    bg = Image.blend(bg, black, 0.40)
+
+    # Foreground CONTAIN tanpa upscaling melebihi 1.5x
+    max_fg_w = int(target_w * 0.86)
+    max_fg_h = int(target_h * 0.84)
+    scale = min(max_fg_w / max(1, w), max_fg_h / max(1, h), 1.5)
+    fg_w = max(1, int(round(w * scale)))
+    fg_h = max(1, int(round(h * scale)))
+    fg = im_rgb.resize((fg_w, fg_h), Image.Resampling.LANCZOS)
+
+    # Mask sudut membulat pada foreground
+    radius = min(24, max(8, min(fg_w, fg_h) // 16))
+    mask = Image.new("L", (fg_w, fg_h), 0)
+    mask_draw = ImageDraw.Draw(mask)
+    mask_draw.rounded_rectangle([(0, 0), (fg_w - 1, fg_h - 1)], radius=radius, fill=255)
+
+    # Bayangan halus di belakang foreground
+    canvas_rgba = bg.convert("RGBA")
+    pad_s = 36
+    shadow_box = Image.new("RGBA", (fg_w + pad_s * 2, fg_h + pad_s * 2), (0, 0, 0, 0))
+    sh_draw = ImageDraw.Draw(shadow_box)
+    sh_draw.rounded_rectangle(
+        [(pad_s, pad_s + 8), (pad_s + fg_w - 1, pad_s + fg_h + 7)],
+        radius=radius,
+        fill=(0, 0, 0, 145),
+    )
+    shadow_box = shadow_box.filter(ImageFilter.GaussianBlur(radius=18))
+
+    fg_x = (target_w - fg_w) // 2
+    fg_y = (target_h - fg_h) // 2
+    canvas_rgba.alpha_composite(shadow_box, dest=(fg_x - pad_s, fg_y - pad_s))
+
+    fg_rgba = fg.convert("RGBA")
+    fg_rgba.putalpha(mask)
+    canvas_rgba.alpha_composite(fg_rgba, dest=(fg_x, fg_y))
+
+    return canvas_rgba.convert("RGB"), "blurred-backdrop"
+
+
+def make_hero(
+    src_path: str | None,
+    content_id: int,
+    sharp_threshold: int = HERO_MIN_SHARP_EDGE,
+) -> str | None:
+    """Buat gambar hero 1920x1080 dan simpan ke assets/images/hero/{content_id}.jpg."""
+    if not src_path or not content_id:
+        return None
+    p = resolve_path(src_path)
+    if not p:
+        return None
+    os.makedirs(_HERO_DIR, exist_ok=True)
+    out_full = os.path.join(_HERO_DIR, f"{content_id}.jpg")
+    try:
+        with Image.open(p) as im:
+            im.load()
+            composed, _mode = compose_hero_image(im, sharp_threshold=sharp_threshold)
+            composed.save(out_full, "JPEG", quality=88, optimize=True)
+        return f"assets/images/hero/{content_id}.jpg"
+    except Exception as exc:
+        log.debug("Gagal membuat gambar hero untuk konten id=%s (%s): %s", content_id, p, exc)
+        return None
+
+
+_hero_slide_cache: dict[tuple[str, float, int], tuple[str, str]] = {}
+
+
+def get_or_build_hero_slide(
+    src_path: str | None,
+    content_id: int | None,
+    sharp_threshold: int = HERO_MIN_SHARP_EDGE,
+) -> tuple[str | None, str]:
+    """Kembalikan (asset_rel_path, mode) untuk slide hero dari cache atau render sekali."""
+    p = resolve_path(src_path)
+    if not p:
+        return None, "missing"
+    try:
+        mtime = os.path.getmtime(p)
+    except OSError:
+        return None, "missing"
+
+    cache_key = (p, mtime, sharp_threshold)
+    with _cache_lock:
+        hit = _hero_slide_cache.get(cache_key)
+    if hit is not None:
+        cached_disk = os.path.join(ASSETS_DIR, hit[0].replace("/", os.sep))
+        if os.path.isfile(cached_disk):
+            return hit
+
+    try:
+        with Image.open(p) as im:
+            im.load()
+            w, h = ImageOps.exif_transpose(im).size
+            mode = "sharp" if max(w, h) >= sharp_threshold else "blurred-backdrop"
+            sig = hashlib.sha1(f"{p}:{mtime}:{sharp_threshold}".encode()).hexdigest()[:12]
+            cid_part = f"{content_id}_" if content_id else ""
+            fname = f"{cid_part}{sig}.jpg"
+            os.makedirs(_HERO_CACHE_DIR, exist_ok=True)
+            out_full = os.path.join(_HERO_CACHE_DIR, fname)
+            if not os.path.isfile(out_full):
+                composed, mode = compose_hero_image(im, sharp_threshold=sharp_threshold)
+                composed.save(out_full, "JPEG", quality=88, optimize=True)
+            rel_asset = f"images/hero/_cache/{fname}"
+    except Exception as exc:
+        log.debug("Gagal merender slide hero '%s': %s", p, exc)
+        return None, "corrupt"
+
+    with _cache_lock:
+        if len(_hero_slide_cache) >= _MAX_CACHE_ITEMS:
+            _hero_slide_cache.pop(next(iter(_hero_slide_cache)))
+        _hero_slide_cache[cache_key] = (rel_asset, mode)
+    return rel_asset, mode
+
+
+def copy_hero_image_to_assets(src_path: str) -> str:
+    """Salin gambar hero kustom pilihan admin ke assets/images/hero/ dengan nama unik & aman."""
+    if not src_path:
+        return ""
+    resolved = resolve_path(src_path)
+    if not resolved:
+        raise FileNotFoundError(f"File gambar hero tidak ditemukan: {src_path}")
+    ext = os.path.splitext(resolved)[1].lower()
+    if ext not in _VALID_IMAGE_EXTS:
+        raise ValueError(
+            f"Format file '{ext or 'tanpa ekstensi'}' tidak didukung. Gunakan JPG, PNG, atau WEBP."
+        )
+    os.makedirs(_HERO_DIR, exist_ok=True)
+    try:
+        if os.path.commonpath([resolved, os.path.abspath(_HERO_DIR)]) == os.path.abspath(_HERO_DIR):
+            return os.path.relpath(resolved, ROOT_DIR).replace("\\", "/")
+    except ValueError:
+        pass
+    stem = _sanitize_slug(os.path.splitext(os.path.basename(resolved))[0])
+    with open(resolved, "rb") as f:
+        digest = hashlib.sha256(f.read()).hexdigest()[:8]
+    candidate_name = f"hero_{stem}_{digest}{ext}"
+    dest_full = os.path.join(_HERO_DIR, candidate_name)
+    if not os.path.exists(dest_full):
+        shutil.copy2(resolved, dest_full)
+    return f"assets/images/hero/{candidate_name}"
+
+
+def get_hero_display_info(item) -> tuple[str, bool]:
+    """Kembalikan (src_aset_relatif, False) untuk HeroCarousel dari slide ter-cache.
+
+    Urutan sumber: hero_image -> assets/images/hero/{id}.jpg / gambar -> fallback Tumpal.
+    """
+    kat = getattr(item, "kategori", "default") if item else "default"
+    if item is None:
+        return get_placeholder_rel(kat), False
+
+    hero_img = (getattr(item, "hero_image", "") or "").strip()
+    main_img = (getattr(item, "gambar", "") or "").strip()
+    cid = getattr(item, "id", None)
+
+    src_candidate = None
+    if hero_img and resolve_path(hero_img):
+        src_candidate = hero_img
+    elif main_img and resolve_path(main_img):
+        src_candidate = main_img
+    elif cid and resolve_path(f"assets/images/hero/{cid}.jpg"):
+        src_candidate = f"assets/images/hero/{cid}.jpg"
+
+    if src_candidate:
+        rel_asset, _mode = get_or_build_hero_slide(src_candidate, cid)
+        if rel_asset:
+            return rel_asset, False
+
+    return get_placeholder_rel(kat), False
+
+
+def ensure_missing_heroes(items: list | None = None) -> int:
+    """Pre-render cache slide hero dan file hero/{id}.jpg di background tanpa memblokir UI."""
+    if items is None:
+        from services.content_service import get_all_konten
+
+        items = []
+        for kat in KATEGORI_LIST:
+            try:
+                items.extend(get_all_konten(kat))
+            except Exception as exc:
+                log.debug("Lewati pre-render hero kategori '%s': %s", kat, exc)
+
+    generated = 0
+    for item in items:
+        cid = getattr(item, "id", None)
+        if not cid:
+            continue
+        hero_img = (getattr(item, "hero_image", "") or "").strip()
+        main_img = (getattr(item, "gambar", "") or "").strip()
+        src = hero_img if (hero_img and resolve_path(hero_img)) else main_img
+        if src and resolve_path(src):
+            gen_full = os.path.join(_HERO_DIR, f"{cid}.jpg")
+            if not os.path.isfile(gen_full):
+                if make_hero(src, cid):
+                    generated += 1
+            get_or_build_hero_slide(src, cid)
+    return generated
+
+
+def _resolve_asset_src(path: str, max_side: int) -> str | None:
+    """Kembalikan path string relatif terhadap ASSETS_DIR untuk ft.Image.
+
+    - Jika file sudah berada di dalam ASSETS_DIR, berukuran <= max_side, dan tidak
+      membutuhkan rotasi EXIF, kembalikan langsung path relatifnya (nol duplikasi).
+    - Jika file berada di luar ASSETS_DIR (mis. media/) atau berukuran sangat besar,
+      simpan salinan terkompresi di assets/images/placeholder/_cache/ agar dimuat
+      secara native dari disk oleh engine Flutter (tanpa overhead bytes WebSocket).
+    """
     try:
         mtime = os.path.getmtime(path)
         key = (path, mtime, max_side)
@@ -165,32 +456,55 @@ def _load_scaled_bytes(path: str, max_side: int) -> bytes | None:
         return None
 
     with _cache_lock:
-        hit = _bytes_cache.get(key)
+        hit = _path_src_cache.get(key)
     if hit is not None:
-        return hit
+        cached_disk = os.path.join(ASSETS_DIR, hit.replace("/", os.sep))
+        if os.path.isfile(cached_disk):
+            return hit
+
+    abs_assets = os.path.abspath(ASSETS_DIR)
+    abs_path = os.path.abspath(path)
+    inside_assets = False
+    try:
+        inside_assets = os.path.commonpath([abs_path, abs_assets]) == abs_assets
+    except ValueError:
+        inside_assets = False
 
     try:
-        with Image.open(path) as im:
+        with Image.open(abs_path) as im:
+            w, h = im.size
+            exif = im.getexif()
+            orientation = exif.get(274, 1) if exif else 1
+            if inside_assets and max(w, h) <= max_side and orientation in (1, None):
+                rel_str = os.path.relpath(abs_path, abs_assets).replace("\\", "/")
+                with _cache_lock:
+                    _path_src_cache[key] = rel_str
+                return rel_str
+
             im.load()
             im = ImageOps.exif_transpose(im)
             has_alpha = im.mode in ("RGBA", "LA") or (
                 im.mode == "P" and "transparency" in im.info
             )
             im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-            buf = io.BytesIO()
-            if has_alpha:
-                im.convert("RGBA").save(buf, "PNG", optimize=True)
-            else:
-                im.convert("RGB").save(buf, "JPEG", quality=88)
-            data = buf.getvalue()
+            os.makedirs(_ASSET_CACHE_DIR, exist_ok=True)
+            sig = hashlib.sha1(f"{abs_path}:{mtime}:{max_side}".encode()).hexdigest()[:16]
+            ext = ".png" if has_alpha else ".jpg"
+            out_file = os.path.join(_ASSET_CACHE_DIR, f"{sig}{ext}")
+            if not os.path.isfile(out_file):
+                if has_alpha:
+                    im.convert("RGBA").save(out_file, "PNG", optimize=True)
+                else:
+                    im.convert("RGB").save(out_file, "JPEG", quality=88)
+            rel_cached = f"images/placeholder/_cache/{sig}{ext}"
     except Exception:
         return None
 
     with _cache_lock:
-        if len(_bytes_cache) >= _MAX_CACHE_ITEMS:
-            _bytes_cache.pop(next(iter(_bytes_cache)))
-        _bytes_cache[key] = data
-    return data
+        if len(_path_src_cache) >= _MAX_CACHE_ITEMS:
+            _path_src_cache.pop(next(iter(_path_src_cache)))
+        _path_src_cache[key] = rel_cached
+    return rel_cached
 
 
 def get_placeholder_rel(kategori: str = "default") -> str:
@@ -207,17 +521,17 @@ def get_image_src(
     rel_path: str | None,
     kategori: str = "default",
     max_side: int = 1600,
-) -> str | bytes:
-    """Kembalikan src valid untuk ft.Image(fit=ft.BoxFit.COVER).
+) -> str:
+    """Kembalikan src path relatif assets_dir yang valid untuk ft.Image.
 
-    - Bila file gambar di DB ditemukan dan valid: bytes gambar ter-cache.
+    - Bila file gambar di DB ditemukan dan valid: path relatif assets_dir (native & cepat).
     - Bila file kosong, hilang, atau rusak: path placeholder bermotif Tumpal.
     """
     p = resolve_path(rel_path)
     if p:
-        data = _load_scaled_bytes(p, max_side)
-        if data:
-            return data
+        asset_rel = _resolve_asset_src(p, max_side)
+        if asset_rel:
+            return asset_rel
     return get_placeholder_rel(kategori)
 
 
@@ -226,7 +540,6 @@ def build_tumpal_fallback(kategori: str = "default") -> ft.Control:
     return ft.Image(
         src=get_placeholder_rel(kategori),
         fit=ft.BoxFit.COVER,
-        expand=True,
     )
 
 

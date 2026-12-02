@@ -2,7 +2,12 @@
 from __future__ import annotations
 import flet as ft
 from app.config import KATEGORI_DESC, KATEGORI_LABEL
-from services.content_service import get_all_konten, get_featured, get_hitung
+from services.content_service import (
+    get_all_konten,
+    get_featured,
+    get_hero_featured,
+    get_hitung,
+)
 from services.image_service import resolve_path
 from ui.components.bento_grid import BentoGrid
 from ui.components.category_card import CategoryCard
@@ -77,21 +82,20 @@ def build_home(page: ft.Page, router) -> ft.Column:
     win_h = int(page.window.height or page.height or 720)
     inner_w = max(640, win_w - 2 * _PAD_X)
 
-    # Utamakan konten yang memiliki foto nyata untuk slide pertama Hero Carousel
-    hero_candidates = sorted(
-        featured,
-        key=lambda it: (0 if resolve_path(getattr(it, "gambar", "")) else 1, -(it.id or 0)),
-    )
-
-    # ── 1. Hero Carousel + Sabuk Tumpal di bawahnya
+    # ── 1. Hero Carousel (maks 6 slide, sharp >= 1200px atau blurred-backdrop < 1200px)
+    hero_items = get_hero_featured(max_items=6)
     carousel = HeroCarousel(
-        items=hero_candidates[:6],
+        items=hero_items,
         on_item_click=lambda item: router.go_detail(item),
         height=max(460, min(580, int(win_h * 0.65))),
         win_width=win_w,
     )
 
     # ── 2. Bento Grid: minimal 6 kartu bervariasi (2x2, 1x2, 2x1, 1x1) tanpa sel kosong
+    hero_candidates = sorted(
+        featured,
+        key=lambda it: (0 if resolve_path(getattr(it, "gambar", "")) else 1, -(it.id or 0)),
+    )
     bento_items: list = []
     seen: set[int] = set()
     for item in hero_candidates + [i for kat in KATEGORI_LABEL for i in get_all_konten(kat)]:

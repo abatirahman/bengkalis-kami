@@ -22,7 +22,11 @@ from app.config import (
     WINDOW_W,
 )
 from app.router import Router
-from services.image_service import audit_missing_images, pregenerate_placeholders
+from services.image_service import (
+    audit_missing_images,
+    ensure_missing_heroes,
+    pregenerate_placeholders,
+)
 from ui.components.idle_guard import IdleGuard, IdleWrapper
 from ui.components.top_bar import TopBar
 from ui.pages.admin_login import AdminLoginOverlay
@@ -67,9 +71,17 @@ def main(page: ft.Page) -> None:
         page.fonts = registered
 
     # ── Pre-generate placeholder bermotif Tumpal & audit gambar hilang saat startup
+    # (pre-render hero 1920x1080 dijalankan di background thread agar tidak memblokir UI)
     try:
         pregenerate_placeholders(force=True)
         audit_missing_images()
+        import threading
+
+        threading.Thread(
+            target=ensure_missing_heroes,
+            name="hero-startup-gen",
+            daemon=True,
+        ).start()
     except Exception as e:
         log.warning("Inisialisasi pipeline gambar: %s", e)
 
@@ -149,8 +161,16 @@ def main(page: ft.Page) -> None:
         elif e.key == "Escape":
             if admin_overlay.is_open:
                 admin_overlay.close()
-            elif not router.is_admin_route:
-                router.go_back()
+            else:
+                open_lbs = [
+                    c for c in page.overlay if getattr(c, "data", None) == "bengkalis_lightbox"
+                ]
+                if open_lbs:
+                    for c in open_lbs:
+                        page.overlay.remove(c)
+                    page.update()
+                elif not router.is_admin_route:
+                    router.go_back()
 
     page.on_keyboard_event = on_keyboard
 
