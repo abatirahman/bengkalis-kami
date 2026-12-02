@@ -17,11 +17,13 @@ from services.content_service import (
     create_konten,
     delete_konten,
     delete_media_file,
+    extract_youtube_id,
     get_hitung,
     get_kategori_meta,
     list_admins,
     list_all_konten,
     list_media_files,
+    normalize_youtube_url,
     open_external_media,
     save_admin_account,
     update_admin_profile,
@@ -31,6 +33,7 @@ from services.content_service import (
 from services.image_service import (
     build_tumpal_fallback,
     get_image_src,
+    resolve_path,
 )
 from ui.components.tumpal import TumpalBadge, tumpal_divider, tumpal_hero_border
 from ui.theme.colors import (
@@ -113,6 +116,7 @@ class AdminPanelView(ft.Column):
         self._form_kategori: str = KATEGORI_LIST[0]
         self._main_image_path: str = ""
         self._extra_image_paths: list[str] = []
+        self._hero_image_path: str = ""
 
         self._header_container = ft.Container()
         self._body_container = ft.Container(
@@ -458,6 +462,8 @@ class AdminPanelView(ft.Column):
             options=kat_options,
             label="Filter Kategori",
             width=240,
+            filled=True,
+            fill_color=WHITE,
             bgcolor=WHITE,
             text_style=ft.TextStyle(font_family="PlusJakartaSans", size=15, color=TEXT_PRIMARY),
         )
@@ -661,7 +667,16 @@ class AdminPanelView(ft.Column):
             thumb_src = get_image_src(item.gambar, item.kategori, max_side=240)
             galeri_cnt = len(getattr(item, "galeri", []) or [])
             ringkasan = item.ringkas()
-            meta_str = f"Galeri: {galeri_cnt} foto" + (f"  |  Info: {ringkasan}" if ringkasan else "")
+            yt_note = ""
+            if item.kategori == "kesenian":
+                vid_url = (getattr(item, "extra", {}) or {}).get("path_video") or ""
+                yt_id = extract_youtube_id(vid_url)
+                yt_note = f"  |  Video YouTube: {'Terhubung (' + yt_id + ')' if yt_id else 'Belum diisi'}"
+            meta_str = (
+                f"Galeri: {galeri_cnt} foto"
+                + (f"  |  Info: {ringkasan}" if ringkasan else "")
+                + yt_note
+            )
 
             row_card = ft.Container(
                 bgcolor=SURFACE_IVORY,
@@ -853,15 +868,21 @@ class AdminPanelView(ft.Column):
         self._form_kategori = KATEGORI_LIST[0]
         self._main_image_path = ""
         self._extra_image_paths = []
+        self._hero_image_path = ""
 
     def _load_item_into_form(self, item: Any) -> None:
         self._editing_item = item
         self._form_kategori = item.kategori
-        galeri = list(getattr(item, "galeri", []) or [])
-        if not galeri and getattr(item, "gambar", ""):
-            galeri = [item.gambar]
+        raw_galeri = list(getattr(item, "galeri", []) or [])
+        if not raw_galeri and getattr(item, "gambar", ""):
+            raw_galeri = [item.gambar]
+        # Hanya muat path gambar yang benar-benar ada di disk agar simpan perubahan tanpa foto
+        # tidak gagal akibat path placeholder lama di database
+        galeri = [p for p in raw_galeri if resolve_path(p) is not None]
         self._main_image_path = galeri[0] if galeri else ""
         self._extra_image_paths = galeri[1:] if len(galeri) > 1 else []
+        raw_hero = (getattr(item, "hero_image", "") or "").strip()
+        self._hero_image_path = raw_hero if (raw_hero and resolve_path(raw_hero)) else ""
 
     def _build_form_view(self) -> ft.Control:
         is_edit = self._editing_item is not None
@@ -883,6 +904,8 @@ class AdminPanelView(ft.Column):
             label="Kategori Budaya *",
             value=self._form_kategori,
             options=[ft.DropdownOption(key=k, text=lbl) for k, lbl in KATEGORI_LABEL.items()],
+            filled=True,
+            fill_color=WHITE,
             bgcolor=WHITE,
             text_style=ft.TextStyle(font_family="PlusJakartaSans", size=16, color=TEXT_PRIMARY),
             expand=True,
@@ -915,19 +938,29 @@ class AdminPanelView(ft.Column):
             for col_name, col_label, col_type in cfg.get("kolom", []):
                 init_val = existing_extra.get(col_name)
                 val_str = "" if init_val is None else str(init_val)
+                if col_type == "video" and val_str and not extract_youtube_id(val_str):
+                    # Jangan tampilkan path .mp4 lokal warisan lama sebagai nilai valid
+                    val_str = ""
                 hint = (
                     "Contoh: 1883 (angka tahun)"
                     if col_type == "int"
                     else (
-                        "https://www.youtube.com/watch?v=... atau pilih file video"
+                        "Contoh: https://www.youtube.com/watch?v=JwPKaNTSBDw atau https://youtu.be/JwPKaNTSBDw"
                         if col_type == "video"
                         else f"Masukkan {col_label.lower()}..."
                     )
+                )
+                helper = (
+                    "Masukkan link YouTube (video diputar daring agar tidak memakan ruang penyimpanan lokal)."
+                    if col_type == "video"
+                    else None
                 )
                 tf = ft.TextField(
                     label=f"{col_label} ({KATEGORI_LABEL.get(selected_kat, selected_kat)})",
                     value=val_str,
                     hint_text=hint,
+                    helper=helper,
+                    prefix_icon=ft.Icons.ONDEMAND_VIDEO_ROUNDED if col_type == "video" else None,
                     multiline=(col_type == "text"),
                     min_lines=3 if col_type == "text" else 1,
                     max_lines=6 if col_type == "text" else 1,
@@ -941,15 +974,22 @@ class AdminPanelView(ft.Column):
                 extra_fields_map[col_name] = (tf, col_type, col_label)
 
                 if col_type == "video":
-                    async def pick_video(_, target_tf=tf):
-                        files = await self._file_picker.pick_files(
-                            dialog_title="Pilih File Video Dokumentasi",
-                            allow_multiple=False,
-                            file_type=ft.FilePickerFileType.VIDEO,
-                        )
-                        if files and files[0].path:
-                            target_tf.value = files[0].path
+                    def test_youtube_link(_, target_tf=tf):
+                        raw_url = (target_tf.value or "").strip()
+                        if not raw_url:
+                            target_tf.error = "Tempelkan link YouTube terlebih dahulu untuk diuji."
                             self._safe_update()
+                            return
+                        try:
+                            clean_url = normalize_youtube_url(raw_url)
+                            target_tf.value = clean_url
+                            target_tf.error = None
+                            self._safe_update()
+                            open_external_media(clean_url)
+                        except ValueError as exc:
+                            target_tf.error = str(exc)
+                            self._safe_update()
+                            show_admin_snackbar(self._page, str(exc), is_error=True)
 
                     extra_fields_box.controls.append(
                         ft.Row(
@@ -958,18 +998,18 @@ class AdminPanelView(ft.Column):
                                 ft.OutlinedButton(
                                     content=ft.Row(
                                         [
-                                            ft.Icon(ft.Icons.VIDEO_FILE_ROUNDED, size=18, color=PRIMARY_TEAL),
-                                            ft.Text("Pilih Video", font_family="PlusJakartaSans", size=14),
+                                            ft.Icon(ft.Icons.OPEN_IN_NEW_ROUNDED, size=18, color=PRIMARY_TEAL),
+                                            ft.Text("Uji Link YouTube", font_family="PlusJakartaSans", size=14),
                                         ],
                                         spacing=6,
                                         tight=True,
                                     ),
                                     height=48,
-                                    on_click=pick_video,
+                                    on_click=test_youtube_link,
                                 ),
                             ],
                             spacing=10,
-                            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            vertical_alignment=ft.CrossAxisAlignment.START,
                         )
                     )
                 else:
@@ -984,8 +1024,9 @@ class AdminPanelView(ft.Column):
         kat_dd.on_select = on_kat_select
         rebuild_extra_fields(self._form_kategori)
 
-        # ── Area Gambar Utama & Galeri Foto Tambahan via ft.FilePicker
+        # ── Area Gambar Utama, Hero Opsional, & Galeri Foto Tambahan via ft.FilePicker
         main_img_box = ft.Container()
+        hero_img_box = ft.Container()
         extra_imgs_col = ft.Column(spacing=8, horizontal_alignment=ft.CrossAxisAlignment.STRETCH)
         inline_error_banner = ft.Container(visible=False)
 
@@ -1157,6 +1198,100 @@ class AdminPanelView(ft.Column):
                         )
                     )
 
+        def _render_hero_preview() -> None:
+            if self._hero_image_path:
+                src = get_image_src(self._hero_image_path, self._form_kategori, max_side=360)
+                hero_img_box.content = ft.Container(
+                    bgcolor=WHITE,
+                    border=ft.Border.all(1.5, PRIMARY_TEAL),
+                    border_radius=10,
+                    padding=12,
+                    content=ft.Row(
+                        [
+                            ft.Container(
+                                width=112,
+                                height=63,
+                                border_radius=8,
+                                bgcolor=PRIMARY_TEAL,
+                                clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+                                content=ft.Image(
+                                    src=src,
+                                    fit=ft.BoxFit.COVER,
+                                    width=112,
+                                    height=63,
+                                    error_content=build_tumpal_fallback(self._form_kategori),
+                                ),
+                            ),
+                            ft.Column(
+                                [
+                                    TumpalBadge("GAMBAR HERO KHUSUS (16:9)", variant="maroon", size=12),
+                                    ft.Text(
+                                        os.path.basename(self._hero_image_path),
+                                        font_family="PlusJakartaSans",
+                                        size=15,
+                                        weight=ft.FontWeight.BOLD,
+                                        color=TEXT_PRIMARY,
+                                        max_lines=1,
+                                        overflow=ft.TextOverflow.ELLIPSIS,
+                                    ),
+                                    ft.Text(
+                                        "Target simpan: assets/images/hero/",
+                                        font_family="PlusJakartaSans",
+                                        size=13,
+                                        color=TEXT_SECONDARY,
+                                    ),
+                                ],
+                                spacing=4,
+                                expand=True,
+                            ),
+                            ft.IconButton(
+                                icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
+                                icon_color="#8C2A2A",
+                                tooltip="Hapus Gambar Hero Khusus",
+                                on_click=lambda _: remove_hero_image(),
+                            ),
+                        ],
+                        spacing=12,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                )
+            else:
+                hero_img_box.content = ft.Container(
+                    bgcolor=WHITE,
+                    border=ft.Border.all(1, BORDER_SUBTLE),
+                    border_radius=10,
+                    padding=14,
+                    content=ft.Row(
+                        [
+                            ft.Icon(ft.Icons.PANORAMA_WIDE_ANGLE_ROUNDED, color=TEXT_SECONDARY, size=26),
+                            ft.Text(
+                                "Opsional: jika kosong, sistem otomatis membuat hero 1920x1080 dari Gambar Utama (atau blur backdrop bila portrait/persegi).",
+                                font_family="PlusJakartaSans",
+                                size=14,
+                                color=TEXT_SECONDARY,
+                                expand=True,
+                            ),
+                        ],
+                        spacing=12,
+                    ),
+                )
+
+        def remove_hero_image() -> None:
+            self._hero_image_path = ""
+            _render_hero_preview()
+            self._safe_update()
+
+        async def pick_hero_image(_=None) -> None:
+            files = await self._file_picker.pick_files(
+                dialog_title="Pilih Gambar Hero (Opsional, 16:9 >= 1600px)",
+                allow_multiple=False,
+                file_type=ft.FilePickerFileType.IMAGE,
+            )
+            if files and files[0].path:
+                self._hero_image_path = files[0].path
+                _render_hero_preview()
+                self._safe_update()
+
         def remove_main_image() -> None:
             if self._extra_image_paths:
                 self._main_image_path = self._extra_image_paths.pop(0)
@@ -1290,13 +1425,14 @@ class AdminPanelView(ft.Column):
             self._page.show_dialog(dlg)
 
         render_image_previews()
+        _render_hero_preview()
 
         def save_form(_=None) -> None:
-            # Reset inline errors
-            title_tf.error_text = None
-            desc_tf.error_text = None
+            # Reset inline errors (Flet 1.1.3 TextField menggunakan properti .error)
+            title_tf.error = None
+            desc_tf.error = None
             for tf, _, _ in extra_fields_map.values():
-                tf.error_text = None
+                tf.error = None
             set_inline_error("")
 
             judul_val = (title_tf.value or "").strip()
@@ -1305,20 +1441,20 @@ class AdminPanelView(ft.Column):
 
             errors: list[str] = []
             if not judul_val:
-                title_tf.error_text = "Judul konten wajib diisi."
+                title_tf.error = "Judul konten wajib diisi."
                 errors.append("Judul konten wajib diisi.")
             elif len(judul_val) < 3:
-                title_tf.error_text = "Judul konten minimal 3 karakter."
+                title_tf.error = "Judul konten minimal 3 karakter."
                 errors.append("Judul konten minimal 3 karakter.")
 
             if not kat_val or kat_val not in KATEGORI_LABEL:
                 errors.append("Kategori wajib dipilih.")
 
             if not desk_val:
-                desc_tf.error_text = "Deskripsi atau cerita konten wajib diisi."
+                desc_tf.error = "Deskripsi atau cerita konten wajib diisi."
                 errors.append("Deskripsi atau cerita konten wajib diisi.")
             elif len(desk_val) < 10:
-                desc_tf.error_text = "Deskripsi terlalu pendek (minimal 10 karakter)."
+                desc_tf.error = "Deskripsi terlalu pendek (minimal 10 karakter)."
                 errors.append("Deskripsi terlalu pendek (minimal 10 karakter).")
 
             extra_dict: dict[str, Any] = {}
@@ -1328,8 +1464,15 @@ class AdminPanelView(ft.Column):
                     try:
                         int(raw_v)
                     except ValueError:
-                        tf.error_text = f"{col_label} harus berupa angka bulat (contoh: 1883)."
+                        tf.error = f"{col_label} harus berupa angka bulat (contoh: 1883)."
                         errors.append(f"{col_label} harus berupa angka bulat.")
+                elif col_type == "video" and raw_v:
+                    try:
+                        raw_v = normalize_youtube_url(raw_v)
+                        tf.value = raw_v
+                    except ValueError as exc:
+                        tf.error = str(exc)
+                        errors.append(str(exc))
                 extra_dict[col_name] = raw_v
 
             if errors:
@@ -1350,6 +1493,7 @@ class AdminPanelView(ft.Column):
                         extra_images=self._extra_image_paths,
                         extra_fields=extra_dict,
                         old_kategori=old_kat,
+                        hero_image=self._hero_image_path,
                     )
                     msg = f"Konten '{judul_val}' berhasil diperbarui."
                 else:
@@ -1360,6 +1504,7 @@ class AdminPanelView(ft.Column):
                         main_image=self._main_image_path,
                         extra_images=self._extra_image_paths,
                         extra_fields=extra_dict,
+                        hero_image=self._hero_image_path,
                     )
                     msg = f"Konten '{judul_val}' berhasil ditambahkan."
 
@@ -1470,6 +1615,39 @@ class AdminPanelView(ft.Column):
                         wrap=True,
                     ),
                     main_img_box,
+                    ft.Container(height=8),
+                    ft.Text(
+                        "Gambar Hero Carousel (Opsional — 16:9 >= 1600px)",
+                        font_family="PlayfairDisplay",
+                        size=20,
+                        weight=ft.FontWeight.BOLD,
+                        color=TEXT_PRIMARY,
+                    ),
+                    ft.Row(
+                        [
+                            ft.OutlinedButton(
+                                content=ft.Row(
+                                    [
+                                        ft.Icon(ft.Icons.PANORAMA_ROUNDED, color=PRIMARY_TEAL, size=18),
+                                        ft.Text(
+                                            "Pilih Gambar Hero (FilePicker)",
+                                            font_family="PlusJakartaSans",
+                                            size=14,
+                                            weight=ft.FontWeight.BOLD,
+                                            color=PRIMARY_TEAL,
+                                        ),
+                                    ],
+                                    spacing=8,
+                                    tight=True,
+                                ),
+                                height=44,
+                                on_click=pick_hero_image,
+                                style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=8)),
+                            ),
+                        ],
+                        spacing=10,
+                    ),
+                    hero_img_box,
                     ft.Container(height=8),
                     ft.Text(
                         "Galeri Foto Tambahan",
@@ -1596,9 +1774,9 @@ class AdminPanelView(ft.Column):
         pw_status_txt = ft.Text("", font_family="PlusJakartaSans", size=14)
 
         def handle_change_pw(_=None) -> None:
-            old_pw_tf.error_text = None
-            new_pw_tf.error_text = None
-            conf_pw_tf.error_text = None
+            old_pw_tf.error = None
+            new_pw_tf.error = None
+            conf_pw_tf.error = None
             pw_status_txt.value = ""
 
             old_v = old_pw_tf.value or ""
@@ -1607,19 +1785,19 @@ class AdminPanelView(ft.Column):
 
             has_err = False
             if not old_v:
-                old_pw_tf.error_text = "Password lama wajib diisi."
+                old_pw_tf.error = "Password lama wajib diisi."
                 has_err = True
             if not new_v:
-                new_pw_tf.error_text = "Password baru wajib diisi."
+                new_pw_tf.error = "Password baru wajib diisi."
                 has_err = True
             elif len(new_v) < 6:
-                new_pw_tf.error_text = "Password baru minimal 6 karakter."
+                new_pw_tf.error = "Password baru minimal 6 karakter."
                 has_err = True
             if not conf_v:
-                conf_pw_tf.error_text = "Konfirmasi password baru wajib diisi."
+                conf_pw_tf.error = "Konfirmasi password baru wajib diisi."
                 has_err = True
             elif new_v != conf_v:
-                conf_pw_tf.error_text = "Konfirmasi password baru tidak sama."
+                conf_pw_tf.error = "Konfirmasi password baru tidak sama."
                 has_err = True
 
             if has_err:
@@ -1638,9 +1816,9 @@ class AdminPanelView(ft.Column):
             except Exception as exc:
                 msg = str(exc)
                 if "lama" in msg.lower():
-                    old_pw_tf.error_text = msg
+                    old_pw_tf.error = msg
                 else:
-                    new_pw_tf.error_text = msg
+                    new_pw_tf.error = msg
                 pw_status_txt.value = msg
                 pw_status_txt.color = ACCENT_MAROON
                 self._safe_update()
@@ -1705,14 +1883,14 @@ class AdminPanelView(ft.Column):
         )
 
         def handle_save_profile(_=None) -> None:
-            user_tf.error_text = None
-            name_tf.error_text = None
+            user_tf.error = None
+            name_tf.error = None
             u = (user_tf.value or "").strip()
             n = (name_tf.value or "").strip()
             if not u:
-                user_tf.error_text = "Username wajib diisi."
+                user_tf.error = "Username wajib diisi."
             if not n:
-                name_tf.error_text = "Nama lengkap wajib diisi."
+                name_tf.error = "Nama lengkap wajib diisi."
             if not u or not n:
                 self._safe_update()
                 return
@@ -1808,6 +1986,8 @@ class AdminPanelView(ft.Column):
                 ft.DropdownOption(key="aktif", text="Aktif"),
                 ft.DropdownOption(key="nonaktif", text="Nonaktif"),
             ],
+            filled=True,
+            fill_color=WHITE,
             bgcolor=WHITE,
         )
         save_adm_txt = ft.Text("Tambah Pengurus", font_family="PlusJakartaSans", size=15, weight=ft.FontWeight.BOLD, color=WHITE)
@@ -1818,9 +1998,9 @@ class AdminPanelView(ft.Column):
             adm_user_tf.value = ""
             adm_name_tf.value = ""
             adm_pw_tf.value = ""
-            adm_user_tf.error_text = None
-            adm_name_tf.error_text = None
-            adm_pw_tf.error_text = None
+            adm_user_tf.error = None
+            adm_name_tf.error = None
+            adm_pw_tf.error = None
             adm_status_dd.value = "aktif"
             save_adm_txt.value = "Tambah Pengurus"
             self._safe_update()
@@ -1902,12 +2082,34 @@ class AdminPanelView(ft.Column):
             self._safe_update()
 
         def save_adm(_=None) -> None:
+            adm_user_tf.error = None
+            adm_name_tf.error = None
+            adm_pw_tf.error = None
+            u_val = (adm_user_tf.value or "").strip()
+            n_val = (adm_name_tf.value or "").strip()
+            p_val = adm_pw_tf.value or ""
+            has_err = False
+            if not u_val:
+                adm_user_tf.error = "Username pengurus wajib diisi."
+                has_err = True
+            if not n_val:
+                adm_name_tf.error = "Nama lengkap pengurus wajib diisi."
+                has_err = True
+            if not state["edit_id"] and len(p_val) < 6:
+                adm_pw_tf.error = "Password minimal 6 karakter."
+                has_err = True
+            elif state["edit_id"] and p_val and len(p_val) < 6:
+                adm_pw_tf.error = "Password baru minimal 6 karakter."
+                has_err = True
+            if has_err:
+                self._safe_update()
+                return
             try:
                 save_admin_account(
-                    username=adm_user_tf.value or "",
-                    nama_lengkap=adm_name_tf.value or "",
+                    username=u_val,
+                    nama_lengkap=n_val,
                     status=adm_status_dd.value or "aktif",
-                    password=adm_pw_tf.value or "",
+                    password=p_val,
                     edit_id=state["edit_id"],
                     current_admin_id=self._admin.get("id"),
                 )
@@ -2054,15 +2256,16 @@ class AdminPanelView(ft.Column):
 
         async def handle_upload(_=None) -> None:
             files = await self._file_picker.pick_files(
-                dialog_title="Unggah File Media Lokal",
+                dialog_title="Unggah Foto ke Pustaka Lokal",
                 allow_multiple=True,
+                file_type=ft.FilePickerFileType.IMAGE,
             )
             if files:
                 try:
                     upload_media_files([f.path for f in files if f.path])
                     load_media()
                     self._safe_update()
-                    show_admin_snackbar(self._page, "File media berhasil diunggah.")
+                    show_admin_snackbar(self._page, "Foto media berhasil diunggah.")
                 except Exception as exc:
                     show_admin_snackbar(self._page, f"Gagal mengunggah media: {exc}", is_error=True)
 
@@ -2111,7 +2314,7 @@ class AdminPanelView(ft.Column):
                                     color=TEXT_PRIMARY,
                                 ),
                                 ft.Text(
-                                    "Daftar berkas gambar dan video dokumentasi pada penyimpanan proyek",
+                                    "Daftar berkas foto pada penyimpanan lokal (video kesenian diputar daring melalui link YouTube agar hemat penyimpanan)",
                                     font_family="PlusJakartaSans",
                                     size=15,
                                     color=TEXT_SECONDARY,

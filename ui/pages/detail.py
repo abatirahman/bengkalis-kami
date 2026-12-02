@@ -13,7 +13,12 @@ from __future__ import annotations
 import logging
 import flet as ft
 from app.config import KATEGORI_LABEL
-from services.content_service import get_all_konten, get_kategori_meta, play_konten_video
+from services.content_service import (
+    extract_youtube_id,
+    get_all_konten,
+    get_kategori_meta,
+    open_external_media,
+)
 from services.image_service import build_tumpal_fallback, get_image_src, resolve_path
 from ui.components.lightbox import Lightbox
 from ui.components.photo_card import PhotoCard
@@ -30,6 +35,7 @@ from ui.theme.colors import (
     BG_CREAM,
     BORDER_SUBTLE,
     PRIMARY_TEAL,
+    PRIMARY_TEAL_DK,
     SURFACE_IVORY,
     TEXT_ON_DARK,
     TEXT_ON_GOLD,
@@ -70,6 +76,218 @@ def _extract_meta_pairs(item) -> list[tuple[str, str]]:
         if val not in (None, ""):
             pairs.append((col_label, str(val)))
     return pairs
+
+
+def _build_youtube_card(page: ft.Page, judul: str, video_url: str) -> ft.Control:
+    """Kartu pemutar video pertunjukan Kesenian berbasis link YouTube (tanpa beban storage lokal)."""
+    yt_id = extract_youtube_id(video_url)
+    if not yt_id:
+        return ft.Container(
+            margin=ft.Margin(left=0, top=10, right=0, bottom=0),
+            bgcolor=with_alpha(PRIMARY_TEAL, "10"),
+            border=ft.Border.all(1.5, BORDER_SUBTLE),
+            border_radius=14,
+            padding=ft.Padding(left=20, top=18, right=20, bottom=18),
+            content=ft.Row(
+                [
+                    ft.Icon(ft.Icons.ONDEMAND_VIDEO_ROUNDED, color=PRIMARY_TEAL, size=32),
+                    ft.Column(
+                        [
+                            ft.Text(
+                                "Tautan Video YouTube Belum Tersedia",
+                                font_family="PlayfairDisplay",
+                                size=20,
+                                weight=ft.FontWeight.BOLD,
+                                color=TEXT_PRIMARY,
+                            ),
+                            ft.Text(
+                                "Tambahkan link YouTube melalui Panel Admin untuk menayangkan dokumentasi pertunjukan tanpa membebani ruang penyimpanan lokal.",
+                                font_family="PlusJakartaSans",
+                                size=16,
+                                color=TEXT_SECONDARY,
+                            ),
+                        ],
+                        spacing=4,
+                        expand=True,
+                    ),
+                ],
+                spacing=16,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
+
+    watch_url = f"https://www.youtube.com/watch?v={yt_id}"
+    thumb_url = f"https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg"
+
+    def launch_yt(_=None) -> None:
+        try:
+            open_external_media(watch_url)
+        except Exception as exc:
+            log.exception("Gagal membuka link YouTube")
+            _toast(page, f"Tidak dapat membuka YouTube: {exc}")
+
+    preview_stage = ft.GestureDetector(
+        on_tap=launch_yt,
+        mouse_cursor=ft.MouseCursor.CLICK,
+        content=ft.Container(
+            height=340,
+            border_radius=12,
+            bgcolor=PRIMARY_TEAL_DK,
+            clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+            border=ft.Border.all(1.5, ACCENT_GOLD),
+            content=ft.Stack(
+                [
+                    ft.Image(
+                        src=thumb_url,
+                        fit=ft.BoxFit.COVER,
+                        error_content=build_tumpal_fallback("kesenian"),
+                        left=0,
+                        top=0,
+                        right=0,
+                        bottom=0,
+                    ),
+                    ft.Container(
+                        left=0,
+                        top=0,
+                        right=0,
+                        bottom=0,
+                        gradient=ft.LinearGradient(
+                            begin=ft.Alignment.TOP_CENTER,
+                            end=ft.Alignment.BOTTOM_CENTER,
+                            colors=[
+                                with_alpha(PRIMARY_TEAL_DK, "45"),
+                                with_alpha(PRIMARY_TEAL_DK, "88"),
+                                with_alpha(PRIMARY_TEAL_DK, "E8"),
+                            ],
+                        ),
+                    ),
+                    ft.Container(
+                        left=18,
+                        top=18,
+                        content=TumpalBadge("STREAMING YOUTUBE", variant="gold", size=12),
+                    ),
+                    CornerOrnament(size=28, corner="top_right", right=14, top=14),
+                    ft.Container(
+                        left=0,
+                        top=0,
+                        right=0,
+                        bottom=0,
+                        alignment=ft.Alignment.CENTER,
+                        content=ft.Container(
+                            width=78,
+                            height=78,
+                            border_radius=39,
+                            bgcolor=ACCENT_GOLD,
+                            border=ft.Border.all(3, WHITE),
+                            shadow=shadow_md(),
+                            alignment=ft.Alignment.CENTER,
+                            content=ft.Icon(
+                                ft.Icons.PLAY_ARROW_ROUNDED,
+                                color=TEXT_ON_GOLD,
+                                size=46,
+                            ),
+                        ),
+                    ),
+                    ft.Container(
+                        left=20,
+                        right=20,
+                        bottom=18,
+                        content=ft.Column(
+                            [
+                                ft.Text(
+                                    f"Dokumentasi Pertunjukan: {judul}",
+                                    font_family="PlayfairDisplay",
+                                    size=22,
+                                    weight=ft.FontWeight.BOLD,
+                                    color=WHITE,
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
+                                ),
+                                ft.Text(
+                                    watch_url,
+                                    font_family="PlusJakartaSans",
+                                    size=14,
+                                    color=ACCENT_GOLD,
+                                    max_lines=1,
+                                    overflow=ft.TextOverflow.ELLIPSIS,
+                                ),
+                            ],
+                            spacing=2,
+                            tight=True,
+                        ),
+                    ),
+                ],
+                height=340,
+            ),
+        ),
+    )
+
+    return ft.Container(
+        margin=ft.Margin(left=0, top=12, right=0, bottom=0),
+        bgcolor=PRIMARY_TEAL,
+        border=ft.Border.all(1.5, ACCENT_GOLD),
+        border_radius=16,
+        padding=22,
+        shadow=shadow_sm(),
+        content=ft.Column(
+            [
+                ft.Row(
+                    [
+                        ft.Icon(ft.Icons.ONDEMAND_VIDEO_ROUNDED, color=ACCENT_GOLD, size=26),
+                        ft.Text(
+                            "Video Pertunjukan Kesenian (YouTube)",
+                            font_family="PlayfairDisplay",
+                            size=24,
+                            weight=ft.FontWeight.BOLD,
+                            color=WHITE,
+                            expand=True,
+                        ),
+                    ],
+                    spacing=10,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                preview_stage,
+                ft.Row(
+                    [
+                        ft.Text(
+                            "Diputar langsung melalui YouTube agar hemat penyimpanan lokal.",
+                            font_family="PlusJakartaSans",
+                            size=15,
+                            color=with_alpha(TEXT_ON_DARK, "DD"),
+                            expand=True,
+                        ),
+                        ft.FilledButton(
+                            content=ft.Row(
+                                [
+                                    ft.Icon(ft.Icons.PLAY_CIRCLE_FILL_ROUNDED, color=TEXT_ON_GOLD, size=22),
+                                    ft.Text(
+                                        "Tonton di YouTube",
+                                        font_family="PlusJakartaSans",
+                                        size=16,
+                                        color=TEXT_ON_GOLD,
+                                        weight=ft.FontWeight.BOLD,
+                                    ),
+                                ],
+                                spacing=8,
+                                tight=True,
+                            ),
+                            on_click=launch_yt,
+                            bgcolor=ACCENT_GOLD,
+                            height=50,
+                            style=ft.ButtonStyle(
+                                shape=ft.RoundedRectangleBorder(radius=10),
+                                padding=ft.Padding(left=20, top=0, right=20, bottom=0),
+                            ),
+                        ),
+                    ],
+                    spacing=12,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+            ],
+            spacing=14,
+            horizontal_alignment=ft.CrossAxisAlignment.STRETCH,
+        ),
+    )
 
 
 def build_detail(page: ft.Page, router, item) -> ft.Column:
@@ -152,7 +370,7 @@ def build_detail(page: ft.Page, router, item) -> ft.Column:
             [
                 ft.Icon(ft.Icons.ZOOM_IN_ROUNDED, color=TEXT_ON_GOLD, size=20),
                 ft.Text(
-                    f"Perbesar Foto ({len(valid_photos)})" if valid_photos else "Lihat Visual",
+                    f"Perbesar Foto ({len(valid_photos)})",
                     font_family="PlusJakartaSans",
                     size=15,
                     weight=ft.FontWeight.BOLD,
@@ -166,8 +384,9 @@ def build_detail(page: ft.Page, router, item) -> ft.Column:
         height=46,
         right=_PAD_X,
         top=26,
+        visible=bool(valid_photos),
         on_click=lambda _: lb.open(
-            lightbox_paths or [item.gambar or ""],
+            valid_photos,
             0,
             item.kategori,
         ),
@@ -283,44 +502,10 @@ def build_detail(page: ft.Page, router, item) -> ft.Column:
         for para in paragraphs
     ]
 
-    # Tombol putar video (khusus kesenian yang punya video)
-    video_path = (getattr(item, "extra", {}) or {}).get("path_video")
-    if item.kategori == "kesenian" and video_path:
-        def play_video(_):
-            try:
-                play_konten_video(item)
-            except Exception as e:
-                log.exception("Gagal memutar video")
-                _toast(page, f"Video tidak bisa diputar: {e}")
-
-        paragraph_controls.append(
-            ft.Container(
-                content=ft.FilledButton(
-                    content=ft.Row(
-                        [
-                            ft.Icon(ft.Icons.PLAY_CIRCLE_FILL_ROUNDED, color=TEXT_ON_GOLD, size=24),
-                            ft.Text(
-                                "Putar Video Dokumentasi Kesenian",
-                                font_family="PlusJakartaSans",
-                                size=18,
-                                color=TEXT_ON_GOLD,
-                                weight=ft.FontWeight.BOLD,
-                            ),
-                        ],
-                        spacing=10,
-                        tight=True,
-                    ),
-                    on_click=play_video,
-                    bgcolor=ACCENT_GOLD,
-                    height=56,
-                    style=ft.ButtonStyle(
-                        shape=ft.RoundedRectangleBorder(radius=12),
-                        padding=ft.Padding(left=24, top=0, right=24, bottom=0),
-                    ),
-                ),
-                padding=ft.Padding(left=0, top=12, right=0, bottom=0),
-            )
-        )
+    # Seksi Video Pertunjukan YouTube (khusus kategori kesenian — diputar daring tanpa file lokal)
+    video_raw = (getattr(item, "extra", {}) or {}).get("path_video") or ""
+    if item.kategori == "kesenian":
+        paragraph_controls.append(_build_youtube_card(page, item.judul, video_raw))
 
     # Batasi lebar kolom bacaan sekitar 70 karakter (_STORY_MAX_W = 760px) agar nyaman dibaca dari 1 meter
     readable_story_col = ft.Container(
@@ -437,7 +622,7 @@ def _build_galeri_section(
     inner_w: int,
 ) -> ft.Control:
     """Bangun seksi Galeri Foto (menangani baik galeri berisi foto maupun kondisi galeri kosong)."""
-    display_paths = valid_paths if valid_paths else raw_paths
+    display_paths = valid_paths
     header = ft.Row(
         [
             ft.Column(

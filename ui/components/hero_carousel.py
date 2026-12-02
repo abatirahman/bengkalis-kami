@@ -13,7 +13,10 @@ from __future__ import annotations
 import threading
 import flet as ft
 from app.config import CAROUSEL_FADE_MS, CAROUSEL_INTERVAL_MS, KATEGORI_LABEL
-from services.image_service import build_tumpal_fallback, get_image_src
+from services.image_service import (
+    build_tumpal_fallback,
+    get_hero_display_info,
+)
 from ui.components.tumpal import CornerOrnament, tumpal_hero_border
 from ui.theme.colors import (
     ACCENT_GOLD,
@@ -271,32 +274,83 @@ class HeroCarousel(ft.Column):
     def _make_image(self, idx: int) -> ft.Control:
         item = self._items[idx] if self._items else None
         kat = getattr(item, "kategori", "default")
-        src = get_image_src(
-            getattr(item, "gambar", ""),
-            kat,
-            max_side=1920,
-        )
-        return ft.Container(
-            key=f"hero-{idx}-{id(item)}",
-            width=self._win_width,
-            height=self._stage_h,
-            bgcolor=PRIMARY_TEAL,
-            content=ft.Image(
+        src, use_blur_contain = get_hero_display_info(item)
+
+        if use_blur_contain:
+            backdrop_img = ft.Image(
                 src=src,
                 fit=ft.BoxFit.COVER,
                 width=self._win_width,
                 height=self._stage_h,
                 error_content=build_tumpal_fallback(kat),
                 gapless_playback=True,
-            ),
+            )
+            blurred_bg = ft.Container(
+                content=backdrop_img,
+                width=self._win_width,
+                height=self._stage_h,
+                blur=ft.Blur(24, 24),
+                left=0,
+                top=0,
+                right=0,
+                bottom=0,
+            )
+            tint = ft.Container(
+                bgcolor=with_alpha(PRIMARY_TEAL_DK, "55"),
+                left=0,
+                top=0,
+                right=0,
+                bottom=0,
+            )
+            fg_img = ft.Container(
+                content=ft.Image(
+                    src=src,
+                    fit=ft.BoxFit.CONTAIN,
+                    width=self._win_width,
+                    height=self._stage_h,
+                    error_content=build_tumpal_fallback(kat),
+                    gapless_playback=True,
+                ),
+                alignment=ft.Alignment.CENTER,
+                left=0,
+                top=0,
+                right=0,
+                bottom=0,
+            )
+            inner: ft.Control = ft.Stack(
+                [blurred_bg, tint, fg_img],
+                width=self._win_width,
+                height=self._stage_h,
+            )
+        else:
+            inner = ft.Image(
+                src=src,
+                fit=ft.BoxFit.COVER,
+                width=self._win_width,
+                height=self._stage_h,
+                error_content=build_tumpal_fallback(kat),
+                gapless_playback=True,
+            )
+
+        return ft.Container(
+            key=f"hero-{idx}-{id(item)}",
+            width=self._win_width,
+            height=self._stage_h,
+            bgcolor=PRIMARY_TEAL,
+            content=inner,
         )
 
     def _apply_texts(self) -> None:
         if not self._items:
-            self._badge.visible = False
+            self._badge.visible = True
+            self._badge_txt.value = "NEGERI JUNJUNGAN"
             self._title.value = "Bengkalis Kami"
-            self._subtitle.value = "Konten budaya belum tersedia."
+            self._subtitle.value = (
+                "Jelajahi kekayaan sejarah, kuliner, busana adat, kesenian, "
+                "dan tradisi Melayu Kabupaten Bengkalis."
+            )
             self._jelajahi.visible = False
+            self._dots_row.controls = []
             return
         item = self._items[self._idx]
         self._badge.visible = True

@@ -96,14 +96,14 @@ def _koneksi_baru():
             f"(database '{DB_CONFIG['database']}', user '{DB_CONFIG['user']}'): {tcp_err}"
         ) from tcp_err
 
-# tipe kolom: str = teks pendek, int = angka, text = teks panjang, video = file/URL video
+# tipe kolom: str = teks pendek, int = angka, text = teks panjang, video = URL video YouTube
 KATEGORI = {
     "sejarah": {"label": "Sejarah", "kolom": [("tahun_peristiwa", "Tahun Peristiwa", "int")]},
     "makanan_khas": {"label": "Makanan Khas", "kolom": [("bahan_utama", "Bahan Utama", "text")]},
     "pakaian_adat": {"label": "Pakaian Adat", "kolom": [("daerah_asal", "Daerah Asal", "str")]},
     "kesenian": {
         "label": "Kesenian",
-        "kolom": [("jenis_kesenian", "Jenis Kesenian", "str"), ("path_video", "File / URL Video", "video")],
+        "kolom": [("jenis_kesenian", "Jenis Kesenian", "str"), ("path_video", "Link Video YouTube", "video")],
     },
     "tradisi": {"label": "Tradisi", "kolom": [("waktu_pelaksanaan", "Waktu Pelaksanaan", "str")]},
 }
@@ -127,13 +127,14 @@ class Konten:
 
     kategori = ""
 
-    def __init__(self, id, judul, deskripsi, gambar, galeri=None, **extra):
+    def __init__(self, id, judul, deskripsi, gambar, galeri=None, hero_image="", **extra):
         self.id = id
         self.judul = judul
         self.deskripsi = deskripsi or ""
         # galeri = daftar foto; gambar = foto pertama (sampul)
         self.galeri = [g for g in (galeri or []) if g] or ([gambar] if gambar else [])
         self.gambar = self.galeri[0] if self.galeri else ""
+        self.hero_image = hero_image or ""
         self.extra = extra
 
     def tampilkan(self):
@@ -186,15 +187,15 @@ class PakaianAdat(Konten):
 class Kesenian(Konten):
     kategori = "kesenian"
 
-    def putarVideo(self, db):
-        path = self.extra.get("path_video") or ""
-        if not path:
-            raise FileNotFoundError("Video belum diisi untuk kesenian ini.")
-        if not path.lower().startswith(("http://", "https://")):
-            path = db.resolve(path)
-            if not os.path.isfile(path):
-                raise FileNotFoundError("File video tidak ditemukan:\n" + path)
-        buka_file(path)
+    def putarVideo(self, db=None):
+        url = (self.extra.get("path_video") or "").strip()
+        if not url:
+            raise ValueError("Link video YouTube belum diisi untuk kesenian ini.")
+        if not url.lower().startswith(("http://", "https://")):
+            raise ValueError(
+                "Video kesenian tidak disimpan di lokal. Silakan isi link YouTube melalui Panel Admin."
+            )
+        buka_file(url)
 
     def tampilkan(self):
         return f"Jenis kesenian: {self.extra.get('jenis_kesenian') or '-'}\n\n{self.deskripsi}"
@@ -236,6 +237,7 @@ class Database:
         os.makedirs(MEDIA_DIR, exist_ok=True)
         self._local = threading.local()   # satu koneksi per thread
         self._pastikan_skema()
+        self._pastikan_kolom_hero()
         self._pastikan_tabel_galeri()
         self._migrasi_galeri()
         self._isi_awal()
@@ -302,6 +304,22 @@ class Database:
         finally:
             cur.close()
 
+    def _pastikan_kolom_hero(self):
+        """Tambahkan kolom opsional hero_image pada tabel konten secara kompatibel mundur."""
+        cur = self._get_cursor()
+        try:
+            cur.execute(
+                "SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'konten' AND COLUMN_NAME = 'hero_image'"
+            )
+            if not cur.fetchone():
+                cur.execute("ALTER TABLE konten ADD COLUMN hero_image VARCHAR(500) NULL DEFAULT ''")
+                self.conn.commit()
+        except mysql.connector.Error:
+            self.conn.rollback()
+        finally:
+            cur.close()
+
     # ---- struktur tabel tambahan (tabel utama sudah ada di phpMyAdmin)
     def _pastikan_tabel_galeri(self):
         """Buat tabel konten_gambar jika belum ada (tabel ini mungkin
@@ -358,7 +376,14 @@ class Database:
                     Sejarah(None, "Penjara Peninggalan Belanda", "Contoh data. Ubah lewat menu Kelola Sejarah.", "", tahun_peristiwa=None),
                     MakananKhas(None, "Lempuk Durian", "Contoh data kuliner khas Bengkalis.", "", bahan_utama="Durian, gula"),
                     PakaianAdat(None, "Busana Adat Melayu", "Contoh data pakaian adat Melayu.", "", daerah_asal="Bengkalis"),
-                    Kesenian(None, "Tari Zapin Melayu", "Contoh data kesenian.", "", jenis_kesenian="Tari", path_video=""),
+                    Kesenian(
+                        None,
+                        "Tari Zapin Melayu",
+                        "Contoh data kesenian.",
+                        "",
+                        jenis_kesenian="Tari",
+                        path_video="https://www.youtube.com/watch?v=IUYnaBfV5Ic",
+                    ),
                     Tradisi(None, "Festival Lampu Colok", "Contoh data tradisi.", "", waktu_pelaksanaan="Menjelang Idulfitri"),
                 ]
                 for k in contoh:
@@ -384,8 +409,15 @@ class Database:
         extra = {c: row[c] for c, _, _ in KATEGORI[kat]["kolom"]}
         if galeri is None:
             galeri = self.daftar_gambar(row["id"])
-        return KELAS[kat](row["id"], row["judul"], row["deskripsi"], row["gambar"],
-                          galeri=galeri, **extra)
+        return KELAS[kat](
+            row["id"],
+            row["judul"],
+            row["deskripsi"],
+            row["gambar"],
+            galeri=galeri,
+            hero_image=row.get("hero_image") or "",
+            **extra,
+        )
 
     def _galeri_map(self, cur, ids):
         """Ambil galeri banyak konten sekaligus -> {konten_id: [path, ...]}."""
@@ -444,8 +476,8 @@ class Database:
         cur = self._get_cursor()
         try:
             cur.execute(
-                "INSERT INTO konten(judul, deskripsi, gambar) VALUES (%s, %s, %s)",
-                (obj.judul, obj.deskripsi, obj.gambar),
+                "INSERT INTO konten(judul, deskripsi, gambar, hero_image) VALUES (%s, %s, %s, %s)",
+                (obj.judul, obj.deskripsi, obj.gambar, getattr(obj, "hero_image", "") or ""),
             )
             obj.id = cur.lastrowid
             placeholders = ", ".join(["%s"] * (len(kol) + 1))
@@ -466,8 +498,8 @@ class Database:
         cur = self._get_cursor()
         try:
             cur.execute(
-                "UPDATE konten SET judul=%s, deskripsi=%s, gambar=%s WHERE id=%s",
-                (obj.judul, obj.deskripsi, obj.gambar, obj.id),
+                "UPDATE konten SET judul=%s, deskripsi=%s, gambar=%s, hero_image=%s WHERE id=%s",
+                (obj.judul, obj.deskripsi, obj.gambar, getattr(obj, "hero_image", "") or "", obj.id),
             )
             cur.execute(
                 f"UPDATE {obj.kategori} SET {', '.join(c + '=%s' for c in kol)} WHERE konten_id=%s",

@@ -141,12 +141,27 @@ class Router:
             self._history.append(self._current)
             del self._history[:-_MAX_HISTORY]
 
+    def _purge_lightbox_overlays(self) -> None:
+        """Bersihkan overlay Lightbox yang masih terbuka saat halaman berpindah."""
+        for ov_list in (
+            self.page.overlay,
+            getattr(self.page, "_screenshot_overlay_host", None) or [],
+        ):
+            stale = [c for c in ov_list if getattr(c, "data", None) == "bengkalis_lightbox"]
+            for c in stale:
+                try:
+                    ov_list.remove(c)
+                except ValueError:
+                    pass
+
     def _navigate(self, key: str, **kwargs) -> None:
         if key.startswith("admin") and not self._admin:
             # Jangan pernah izinkan bypass ke halaman admin tanpa login
             if self._admin_login_overlay:
                 self._admin_login_overlay.show()
             return
+
+        self._purge_lightbox_overlays()
 
         if self._idle_guard and not key.startswith("admin"):
             self._idle_guard.touch()

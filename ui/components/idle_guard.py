@@ -99,8 +99,8 @@ class IdleGuard:
 
     def _show_default_warning(self) -> None:
         """Tampilkan overlay peringatan di halaman."""
-        pw = int(self.page.width or 1280)
-        ph = int(self.page.height or 720)
+        pw = int(self.page.window.width or self.page.width or 1280)
+        ph = int(self.page.window.height or self.page.height or 720)
         box = ft.Container(
             content=ft.Column([
                 ft.Text("Kembali ke Beranda", font_family="PlayfairDisplay",

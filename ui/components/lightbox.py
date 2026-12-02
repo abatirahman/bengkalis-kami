@@ -64,10 +64,6 @@ class Lightbox:
             src=get_image_src(self._paths[idx], self._kategori, max_side=1920),
             fit=ft.BoxFit.CONTAIN,
             error_content=build_tumpal_fallback(self._kategori),
-            left=0,
-            top=0,
-            right=0,
-            bottom=0,
         )
 
         def nav_btn(icon, delta, tooltip: str, **pos):
@@ -90,7 +86,10 @@ class Lightbox:
 
         arrow_top = max(0, (box_h - 190) / 2)
         swipe_area = ft.GestureDetector(
-            content=ft.Stack([main_img], expand=True),
+            content=ft.Container(
+                content=main_img,
+                alignment=ft.Alignment.CENTER,
+            ),
             on_horizontal_drag_end=self._on_pan_end,
             left=0,
             top=0,
@@ -225,7 +224,7 @@ class Lightbox:
             right=0,
             bottom=0,
         )
-        self._overlay = ft.Stack([backdrop, centered], width=pw, height=ph)
+        self._overlay = ft.Stack([backdrop, centered], width=pw, height=ph, data="bengkalis_lightbox")
         host = getattr(self.page, "_screenshot_overlay_host", None)
         if host is not None:
             host.append(self._overlay)

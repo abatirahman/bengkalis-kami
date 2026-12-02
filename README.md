@@ -89,7 +89,11 @@ Seluruh pengelolaan konten dan foto dilakukan langsung di dalam aplikasi **Flet*
    - Pilih **Gambar Utama (Sampul)** dan **Foto Galeri Tambahan** melalui **`ft.FilePicker`** (atau pustaka lokal).
    - File gambar otomatis disalin ke `assets/images/{category_slug}/` dengan nama file yang aman dan unik, lalu path relatifnya disimpan ke database.
    - Perubahan langsung tampil di halaman Beranda, Kategori, Pencarian, dan Detail tanpa perlu me-restart aplikasi.
-4. **Rekomendasi Ukuran Foto Manual:**
+4. **Video Dokumentasi Kesenian (Berbasis YouTube — Tanpa Beban Storage Lokal):**
+   - Untuk kategori **Kesenian**, video pertunjukan **tidak disimpan di penyimpanan lokal**.
+   - Cukup tempelkan tautan YouTube (`https://www.youtube.com/watch?v=...` atau `https://youtu.be/...`) pada kolom **Link Video YouTube** di form Panel Admin, lalu gunakan tombol **Uji Link YouTube** untuk memastikan tautan aktif.
+   - Halaman Detail Kesenian otomatis menampilkan pratinjau sampul YouTube (dengan fallback motif Tumpal bila luring) beserta tombol **Tonton di YouTube**.
+5. **Rekomendasi Ukuran Foto Manual:**
    - **Hero:** Rasio **16:9 landscape**, minimal **1600px** pada sisi terpanjang (`1600x900` atau `1920x1080`).
    - **Kartu Konten & Kategori:** Rasio **4:3** atau **3:4**, minimal **1600px** pada sisi terpanjang.
    - Lihat panduan lengkap di [`assets/images/README.md`](assets/images/README.md).

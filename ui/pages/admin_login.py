@@ -117,16 +117,16 @@ class AdminLoginOverlay:
                 )
 
         def do_login(_=None) -> None:
-            user_field.error_text = None
-            pass_field.error_text = None
+            user_field.error = None
+            pass_field.error = None
             set_error("")
 
             u = (user_field.value or "").strip()
             p = pass_field.value or ""
             if not u:
-                user_field.error_text = "Username wajib diisi."
+                user_field.error = "Username wajib diisi."
             if not p:
-                pass_field.error_text = "Password wajib diisi."
+                pass_field.error = "Password wajib diisi."
             if not u or not p:
                 set_error("Username dan password wajib diisi.")
                 self.page.update()
