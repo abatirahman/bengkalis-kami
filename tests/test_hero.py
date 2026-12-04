@@ -65,18 +65,25 @@ class TestHeroPipeline(unittest.TestCase):
                 SimpleNamespace(id=8, judul="Corrupt", kategori="sejarah", gambar=corrupt_path, hero_image=""),
             ]
 
-            selected, summary = select_hero_items(items=items, max_items=6, precache=False)
-            self.assertEqual(len(selected), 6)
-            # All 5 categories represented + 2nd slot from sejarah (sharp2=1600px)
-            self.assertEqual(
-                summary,
-                "hero: 6 used (2 sharp, 4 blurred-backdrop), 2 not featured",
-            )
+            from services import image_service
 
-            # Empty selection fallback (max_items=0 forces empty primary selection)
-            fb_selected, fb_summary = select_hero_items(items=items, max_items=0, precache=False)
-            self.assertEqual(len(fb_selected), 5)
-            self.assertTrue(fb_summary.endswith("(fallback)"))
+            orig_hero_dir = image_service._HERO_DIR
+            image_service._HERO_DIR = tmp
+            try:
+                selected, summary = select_hero_items(items=items, max_items=6, precache=False)
+                self.assertEqual(len(selected), 6)
+                # All 5 categories represented + 2nd slot from sejarah (sharp2=1600px)
+                self.assertEqual(
+                    summary,
+                    "hero: 6 used (2 sharp, 4 blurred-backdrop), 2 not featured",
+                )
+
+                # Empty selection fallback (max_items=0 forces empty primary selection)
+                fb_selected, fb_summary = select_hero_items(items=items, max_items=0, precache=False)
+                self.assertEqual(len(fb_selected), 5)
+                self.assertTrue(fb_summary.endswith("(fallback)"))
+            finally:
+                image_service._HERO_DIR = orig_hero_dir
 
     def test_legacy_media_prefix_resolves_after_media_dir_removed(self):
         """Reproduce post-cleanup regression: DB has 'media/foo.jpg', media/ is gone, file is in assets/images/."""
@@ -112,6 +119,38 @@ class TestHeroPipeline(unittest.TestCase):
                 selected, summary = select_hero_items(items=items, max_items=6, precache=False)
                 self.assertEqual(len(selected), 2)
                 self.assertEqual(summary, "hero: 2 used (1 sharp, 1 blurred-backdrop), 0 not featured")
+            finally:
+                image_service._IMAGES_DIR = orig_images_dir
+                image_service._HERO_DIR = orig_hero_dir
+
+    def test_hero_folder_overrides_main_image(self):
+        """assets/images/hero/{id}.<ext> takes priority over item.gambar, while hero_image still wins."""
+        from services import image_service
+
+        with tempfile.TemporaryDirectory() as tmp:
+            kat_dir = os.path.join(tmp, "sejarah")
+            hero_dir = os.path.join(tmp, "hero")
+            os.makedirs(kat_dir, exist_ok=True)
+            os.makedirs(hero_dir, exist_ok=True)
+
+            main_img = os.path.join(kat_dir, "main.jpg")
+            hero_folder_img = os.path.join(hero_dir, "99.jpg")
+            explicit_hero_img = os.path.join(hero_dir, "custom_99.jpg")
+            Image.new("RGB", (800, 600), (10, 20, 30)).save(main_img, "JPEG")
+            Image.new("RGB", (1920, 1080), (40, 50, 60)).save(hero_folder_img, "JPEG")
+            Image.new("RGB", (1920, 1080), (70, 80, 90)).save(explicit_hero_img, "JPEG")
+
+            orig_images_dir = image_service._IMAGES_DIR
+            orig_hero_dir = image_service._HERO_DIR
+            try:
+                image_service._IMAGES_DIR = tmp
+                image_service._HERO_DIR = hero_dir
+
+                item_folder = SimpleNamespace(id=99, gambar=main_img, hero_image="")
+                self.assertEqual(image_service.resolve_hero_source(item_folder), os.path.abspath(hero_folder_img))
+
+                item_explicit = SimpleNamespace(id=99, gambar=main_img, hero_image=explicit_hero_img)
+                self.assertEqual(image_service.resolve_hero_source(item_explicit), explicit_hero_img)
             finally:
                 image_service._IMAGES_DIR = orig_images_dir
                 image_service._HERO_DIR = orig_hero_dir

@@ -158,7 +158,11 @@ def select_hero_items(
     - Mencatat detail per-item pada level DEBUG dan 1 baris ringkasan pada level INFO.
     """
     from app.config import HERO_MIN_SHARP_EDGE, KATEGORI_LIST
-    from services.image_service import ensure_missing_heroes, get_or_build_hero_slide
+    from services.image_service import (
+        ensure_missing_heroes,
+        get_or_build_hero_slide,
+        resolve_hero_source,
+    )
 
     threshold = HERO_MIN_SHARP_EDGE if sharp_threshold is None else sharp_threshold
     if items is None:
@@ -172,17 +176,7 @@ def select_hero_items(
     unreadable_count = 0
 
     for item in all_items:
-        hero_raw = (getattr(item, "hero_image", "") or "").strip()
-        main_raw = (getattr(item, "gambar", "") or "").strip()
-        cid = getattr(item, "id", None)
-        if hero_raw and resolve_path(hero_raw):
-            src_path = hero_raw
-        elif main_raw and resolve_path(main_raw):
-            src_path = main_raw
-        elif cid and resolve_path(f"assets/images/hero/{cid}.jpg"):
-            src_path = f"assets/images/hero/{cid}.jpg"
-        else:
-            src_path = main_raw
+        src_path = resolve_hero_source(item)
 
         dims = get_image_dimensions(src_path)
         if not dims:

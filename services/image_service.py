@@ -376,28 +376,40 @@ def copy_hero_image_to_assets(src_path: str) -> str:
     return f"assets/images/hero/{candidate_name}"
 
 
+def resolve_hero_source(item) -> str:
+    """Tentukan sumber gambar hero sesuai prioritas:
+    1. hero_image (dari Panel Admin)
+    2. File manual di assets/images/hero/{id}.(jpg|jpeg|png|webp)
+    3. gambar (foto utama konten)
+    """
+    if item is None:
+        return ""
+    hero_img = (getattr(item, "hero_image", "") or "").strip()
+    if hero_img and resolve_path(hero_img):
+        return hero_img
+
+    cid = getattr(item, "id", None)
+    if cid:
+        for ext in (".jpg", ".jpeg", ".png", ".webp"):
+            cand_full = os.path.join(_HERO_DIR, f"{cid}{ext}")
+            if os.path.isfile(cand_full):
+                return cand_full
+
+    return (getattr(item, "gambar", "") or "").strip()
+
+
 def get_hero_display_info(item) -> tuple[str, bool]:
     """Kembalikan (src_aset_relatif, False) untuk HeroCarousel dari slide ter-cache.
 
-    Urutan sumber: hero_image -> assets/images/hero/{id}.jpg / gambar -> fallback Tumpal.
+    Urutan sumber: hero_image -> assets/images/hero/{id}.<ext> -> gambar -> fallback Tumpal.
     """
     kat = getattr(item, "kategori", "default") if item else "default"
     if item is None:
         return get_placeholder_rel(kat), False
 
-    hero_img = (getattr(item, "hero_image", "") or "").strip()
-    main_img = (getattr(item, "gambar", "") or "").strip()
     cid = getattr(item, "id", None)
-
-    src_candidate = None
-    if hero_img and resolve_path(hero_img):
-        src_candidate = hero_img
-    elif main_img and resolve_path(main_img):
-        src_candidate = main_img
-    elif cid and resolve_path(f"assets/images/hero/{cid}.jpg"):
-        src_candidate = f"assets/images/hero/{cid}.jpg"
-
-    if src_candidate:
+    src_candidate = resolve_hero_source(item)
+    if src_candidate and resolve_path(src_candidate):
         rel_asset, _mode = get_or_build_hero_slide(src_candidate, cid)
         if rel_asset:
             return rel_asset, False
@@ -422,9 +434,7 @@ def ensure_missing_heroes(items: list | None = None) -> int:
         cid = getattr(item, "id", None)
         if not cid:
             continue
-        hero_img = (getattr(item, "hero_image", "") or "").strip()
-        main_img = (getattr(item, "gambar", "") or "").strip()
-        src = hero_img if (hero_img and resolve_path(hero_img)) else main_img
+        src = resolve_hero_source(item)
         if src and resolve_path(src):
             gen_full = os.path.join(_HERO_DIR, f"{cid}.jpg")
             if not os.path.isfile(gen_full):
