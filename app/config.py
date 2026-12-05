@@ -38,6 +38,10 @@ ADMIN_LONGPRESS_MS  = 3000    # Long-press logo untuk login admin
 # ── Carousel
 CAROUSEL_INTERVAL_MS = 7000   # Ganti slide tiap 7 detik
 CAROUSEL_FADE_MS     = 600    # Durasi fade antar slide
+HERO_DIR             = os.path.join(ASSETS_DIR, "images", "hero")
+HERO_CACHE_DIR       = os.path.join(ASSETS_DIR, "cache", "hero")
+HERO_MAX_ITEMS       = 6      # Maksimal slide pada Hero Carousel
+HERO_ORDER: list[int] = []    # Urutan ID konten hero (kosong = urut berdasarkan id)
 HERO_MIN_SHARP_EDGE  = 1200   # Ambang resolusi sharp vs blurred-backdrop (>=1200px sharp)
 
 # ── Database (MySQL) — satu sumber konfigurasi: database.py

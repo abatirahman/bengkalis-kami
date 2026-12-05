@@ -9,6 +9,7 @@ import re
 import shutil
 import threading
 import time
+from dataclasses import dataclass
 from urllib.parse import unquote
 
 import flet as ft
@@ -16,6 +17,8 @@ from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 from app.config import (
     ASSETS_DIR,
+    HERO_CACHE_DIR,
+    HERO_DIR,
     HERO_MIN_SHARP_EDGE,
     KATEGORI_LIST,
     ROOT_DIR,
@@ -25,8 +28,8 @@ log = logging.getLogger("bengkalis.image")
 
 _IMAGES_DIR = os.path.join(ASSETS_DIR, "images")
 _PLACEHOLDER_DIR = os.path.join(_IMAGES_DIR, "placeholder")
-_HERO_DIR = os.path.join(_IMAGES_DIR, "hero")
-_HERO_CACHE_DIR = os.path.join(_HERO_DIR, "_cache")
+_HERO_DIR = HERO_DIR
+_HERO_CACHE_DIR = HERO_CACHE_DIR
 
 # ── Palet tunggal: Royal Melayu Riau (Teal, Gold, Maroon, Cream)
 _TEAL = (15, 61, 62)       # #0F3D3E
@@ -162,21 +165,44 @@ def copy_image_to_category(src_path: str, kategori: str) -> str:
 
 _ASSET_CACHE_DIR = os.path.join(_PLACEHOLDER_DIR, "_cache")
 _path_src_cache: dict[tuple[str, float, int], str] = {}
+_dims_cache: dict[tuple[str, float], tuple[int, int]] = {}
+_warned_missing_paths: set[str] = set()
+
+
+def _warn_once(key: str, message: str, *args) -> None:
+    """Catat log WARNING tepat satu kali untuk key yang sama."""
+    with _cache_lock:
+        if key in _warned_missing_paths:
+            return
+        _warned_missing_paths.add(key)
+    log.warning(message, *args)
 
 
 def get_image_dimensions(rel_path: str | None) -> tuple[int, int] | None:
-    """Kembalikan (width, height) setelah memperhitungkan orientasi EXIF, atau None jika tidak valid."""
+    """Kembalikan (width, height) setelah memperhitungkan orientasi EXIF (ter-cache per mtime)."""
     p = resolve_path(rel_path)
     if not p:
         return None
+    try:
+        mtime = os.path.getmtime(p)
+    except OSError:
+        return None
+    key = (p, mtime)
+    with _cache_lock:
+        cached = _dims_cache.get(key)
+    if cached is not None:
+        return cached
     try:
         with Image.open(p) as im:
             w, h = im.size
             exif = im.getexif()
             orientation = exif.get(274, 1) if exif else 1
-            if orientation in (5, 6, 7, 8):
-                return (h, w)
-            return (w, h)
+            dims = (h, w) if orientation in (5, 6, 7, 8) else (w, h)
+        with _cache_lock:
+            if len(_dims_cache) >= _MAX_CACHE_ITEMS * 4:
+                _dims_cache.pop(next(iter(_dims_cache)))
+            _dims_cache[key] = dims
+        return dims
     except Exception:
         return None
 
@@ -376,49 +402,334 @@ def copy_hero_image_to_assets(src_path: str) -> str:
     return f"assets/images/hero/{candidate_name}"
 
 
-def resolve_hero_source(item) -> str:
-    """Tentukan sumber gambar hero sesuai prioritas:
-    1. hero_image (dari Panel Admin)
-    2. File manual di assets/images/hero/{id}.(jpg|jpeg|png|webp)
-    3. gambar (foto utama konten)
+_HERO_EXT_ORDER = (".jpg", ".jpeg", ".png", ".webp")
+_blurred_backdrop_cache: dict[tuple[str, float], str] = {}
+
+
+@dataclass(frozen=True)
+class HeroImage:
+    """Hasil resolusi gambar Hero Carousel beserta dimensi dan mode render."""
+
+    path: str
+    src: str
+    width: int
+    height: int
+    mode: str            # "cover" | "blurred-backdrop" | "placeholder"
+    source_kind: str     # "hero_image" | "hero_folder" | "main_fallback" | "placeholder"
+    mtime: float
+    backdrop_src: str | None = None
+
+
+def find_hero_folder_file(content_id: int | None) -> str | None:
+    """Cari assets/images/hero/{content_id}.{jpg,jpeg,png,webp} (case-insensitive ext)."""
+    if not content_id or not os.path.isdir(_HERO_DIR):
+        return None
+    target_stem = str(content_id)
+    matches: dict[str, str] = {}
+    try:
+        for entry in os.scandir(_HERO_DIR):
+            if not entry.is_file():
+                continue
+            stem, ext = os.path.splitext(entry.name)
+            ext_low = ext.lower()
+            if stem == target_stem and ext_low in _HERO_EXT_ORDER:
+                matches.setdefault(ext_low, os.path.abspath(entry.path))
+    except OSError:
+        return None
+    for ext in _HERO_EXT_ORDER:
+        if ext in matches:
+            return matches[ext]
+    return None
+
+
+def _to_hero_asset_src(abs_path: str, mtime: float, prefix: str = "src") -> str:
+    """Kembalikan src relatif ASSETS_DIR dengan suffix versi mtime pada nama file di cache/hero/.
+
+    Di Flet desktop, FileImage membaca path file literal di disk sehingga query string '?v='
+    tidak ditemukan. Menggunakan hardlink/salinan berversi mtime di assets/cache/hero/
+    memastikan cache-busting bekerja 100% tanpa duplikasi blok data.
     """
+    mtime_ms = int(mtime * 1000)
+    bname = os.path.basename(abs_path)
+    stem, ext = os.path.splitext(bname)
+    safe_stem = _sanitize_slug(stem)
+    sig = hashlib.sha1(abs_path.encode()).hexdigest()[:8]
+    ver_name = f"{prefix}_{safe_stem}_{sig}_{mtime_ms}{ext.lower()}"
+    os.makedirs(_HERO_CACHE_DIR, exist_ok=True)
+    ver_full = os.path.join(_HERO_CACHE_DIR, ver_name)
+    if not os.path.isfile(ver_full):
+        # Bersihkan versi lama untuk file sumber yang sama
+        old_prefix = f"{prefix}_{safe_stem}_{sig}_"
+        try:
+            for entry in os.scandir(_HERO_CACHE_DIR):
+                if entry.name.startswith(old_prefix) and entry.name != ver_name:
+                    os.remove(entry.path)
+        except OSError:
+            pass
+        try:
+            os.link(abs_path, ver_full)
+        except OSError:
+            shutil.copy2(abs_path, ver_full)
+    abs_assets = os.path.abspath(ASSETS_DIR)
+    try:
+        if os.path.commonpath([ver_full, abs_assets]) == abs_assets:
+            return os.path.relpath(ver_full, abs_assets).replace("\\", "/")
+    except ValueError:
+        pass
+    return ver_full
+
+
+def get_or_build_blurred_backdrop(
+    src_path: str,
+    content_id: int | None = None,
+) -> str | None:
+    """Pre-generate backdrop blur (GaussianBlur=30 + darken 40%) ke assets/cache/hero/."""
+    p = resolve_path(src_path)
+    if not p:
+        return None
+    try:
+        mtime = os.path.getmtime(p)
+    except OSError:
+        return None
+
+    key = (p, mtime)
+    with _cache_lock:
+        hit = _blurred_backdrop_cache.get(key)
+    if hit is not None:
+        disk = os.path.join(ASSETS_DIR, hit.split("?", 1)[0].replace("/", os.sep))
+        if os.path.isfile(disk):
+            return hit
+
+    try:
+        sig = hashlib.sha1(f"{p}:{mtime}:blur30".encode()).hexdigest()[:12]
+        cid_part = f"{content_id}_" if content_id else ""
+        fname = f"bg_{cid_part}{sig}.jpg"
+        os.makedirs(_HERO_CACHE_DIR, exist_ok=True)
+        out_full = os.path.join(_HERO_CACHE_DIR, fname)
+        if not os.path.isfile(out_full):
+            with Image.open(p) as im:
+                im.load()
+                transposed = ImageOps.exif_transpose(im)
+                if transposed.mode in ("RGBA", "LA") or (
+                    transposed.mode == "P" and "transparency" in transposed.info
+                ):
+                    base = Image.new("RGB", transposed.size, _TEAL_DK)
+                    rgba = transposed.convert("RGBA")
+                    base.paste(rgba, mask=rgba.split()[3])
+                    im_rgb = base
+                else:
+                    im_rgb = transposed.convert("RGB")
+                bg = ImageOps.fit(
+                    im_rgb,
+                    (1920, 1080),
+                    method=Image.Resampling.LANCZOS,
+                    centering=(0.5, 0.5),
+                )
+                bg = bg.filter(ImageFilter.GaussianBlur(radius=30))
+                black = Image.new("RGB", (1920, 1080), (0, 0, 0))
+                bg = Image.blend(bg, black, 0.40)
+                bg.save(out_full, "JPEG", quality=85, optimize=True)
+        abs_assets = os.path.abspath(ASSETS_DIR)
+        try:
+            rel_src = (
+                os.path.relpath(out_full, abs_assets).replace("\\", "/")
+                if os.path.commonpath([out_full, abs_assets]) == abs_assets
+                else out_full
+            )
+        except ValueError:
+            rel_src = out_full
+    except Exception as exc:
+        log.debug("Gagal membuat blurred backdrop '%s': %s", p, exc)
+        return None
+
+    with _cache_lock:
+        if len(_blurred_backdrop_cache) >= _MAX_CACHE_ITEMS:
+            _blurred_backdrop_cache.pop(next(iter(_blurred_backdrop_cache)))
+        _blurred_backdrop_cache[key] = rel_src
+    return rel_src
+
+
+def _build_hero_image(
+    abs_path: str,
+    source_kind: str,
+    content_id: int | None,
+    sharp_threshold: int = HERO_MIN_SHARP_EDGE,
+    prebuild_backdrop: bool = False,
+) -> HeroImage | None:
+    dims = get_image_dimensions(abs_path)
+    if not dims:
+        _warn_once(
+            f"corrupt:{abs_path}",
+            "File gambar hero tidak dapat dibaca/rusak: %s",
+            abs_path,
+        )
+        return None
+    try:
+        mtime = os.path.getmtime(abs_path)
+    except OSError:
+        return None
+    w, h = dims
+    mode = "cover" if max(w, h) >= sharp_threshold else "blurred-backdrop"
+    src = _to_hero_asset_src(abs_path, mtime)
+    backdrop_src = None
+    if mode == "blurred-backdrop" and prebuild_backdrop:
+        backdrop_src = get_or_build_blurred_backdrop(abs_path, content_id=content_id)
+    return HeroImage(
+        path=abs_path,
+        src=src,
+        width=w,
+        height=h,
+        mode=mode,
+        source_kind=source_kind,
+        mtime=mtime,
+        backdrop_src=backdrop_src,
+    )
+
+
+def resolve_hero_image(
+    content,
+    allow_main_fallback: bool = True,
+    sharp_threshold: int = HERO_MIN_SHARP_EDGE,
+    prebuild_backdrop: bool = False,
+) -> HeroImage | None:
+    """Resolver tunggal gambar Hero Carousel:
+    1. DB field hero_image jika ada dan file eksis
+    2. assets/images/hero/{content_id}.{jpg,jpeg,png,webp} (case-insensitive ext)
+    3. Fallback terakhir ke gambar utama konten jika allow_main_fallback=True
+    4. Placeholder Tumpal jika allow_main_fallback=True dan tidak ada gambar valid
+    """
+    if content is None:
+        if not allow_main_fallback:
+            return None
+        ph_rel = get_placeholder_rel("default")
+        ph_abs = os.path.join(ASSETS_DIR, ph_rel.replace("/", os.sep))
+        mtime = os.path.getmtime(ph_abs) if os.path.isfile(ph_abs) else 0.0
+        return HeroImage(
+            path=ph_abs,
+            src=_to_hero_asset_src(ph_abs, mtime) if os.path.isfile(ph_abs) else ph_rel,
+            width=1600,
+            height=900,
+            mode="placeholder",
+            source_kind="placeholder",
+            mtime=mtime,
+        )
+
+    cid = getattr(content, "id", None)
+    kat = getattr(content, "kategori", "default") or "default"
+
+    # 1. DB field hero_image
+    hero_img = (getattr(content, "hero_image", "") or "").strip()
+    if hero_img:
+        resolved = resolve_path(hero_img)
+        if resolved:
+            built = _build_hero_image(
+                resolved,
+                "hero_image",
+                cid,
+                sharp_threshold=sharp_threshold,
+                prebuild_backdrop=prebuild_backdrop,
+            )
+            if built:
+                return built
+        else:
+            tried = hero_img if os.path.isabs(hero_img) else os.path.abspath(os.path.join(ROOT_DIR, hero_img))
+            _warn_once(
+                f"missing_hero_db:{cid}:{tried}",
+                "File hero_image DB untuk id=%s tidak ditemukan: %s",
+                cid,
+                tried,
+            )
+
+    # 2. assets/images/hero/{content_id}.{jpg,jpeg,png,webp}
+    folder_file = find_hero_folder_file(cid)
+    if folder_file:
+        built = _build_hero_image(
+            folder_file,
+            "hero_folder",
+            cid,
+            sharp_threshold=sharp_threshold,
+            prebuild_backdrop=prebuild_backdrop,
+        )
+        if built:
+            return built
+
+    if not allow_main_fallback:
+        return None
+
+    # 3. Fallback terakhir: gambar utama konten
+    expected_hero = os.path.abspath(os.path.join(_HERO_DIR, f"{cid}.jpg")) if cid else "<tanpa-id>"
+    main_img = (getattr(content, "gambar", "") or "").strip()
+    if main_img:
+        resolved_main = resolve_path(main_img)
+        if resolved_main:
+            built = _build_hero_image(
+                resolved_main,
+                "main_fallback",
+                cid,
+                sharp_threshold=sharp_threshold,
+                prebuild_backdrop=prebuild_backdrop,
+            )
+            if built:
+                _warn_once(
+                    f"fallback_main:{cid}",
+                    "File hero tidak ditemukan (%s) untuk id=%s; fallback ke gambar utama %s",
+                    expected_hero,
+                    cid,
+                    resolved_main,
+                )
+                return built
+        else:
+            tried_main = main_img if os.path.isabs(main_img) else os.path.abspath(os.path.join(ROOT_DIR, main_img))
+            _warn_once(
+                f"missing_main:{cid}:{tried_main}",
+                "File hero (%s) & gambar utama (%s) untuk id=%s tidak ditemukan",
+                expected_hero,
+                tried_main,
+                cid,
+            )
+    else:
+        _warn_once(
+            f"missing_hero_only:{cid}",
+            "File hero tidak ditemukan (%s) untuk id=%s dan gambar utama kosong",
+            expected_hero,
+            cid,
+        )
+
+    # 4. Placeholder Tumpal
+    ph_rel = get_placeholder_rel(kat)
+    ph_abs = os.path.join(ASSETS_DIR, ph_rel.replace("/", os.sep))
+    mtime = os.path.getmtime(ph_abs) if os.path.isfile(ph_abs) else 0.0
+    return HeroImage(
+        path=ph_abs,
+        src=_to_hero_asset_src(ph_abs, mtime) if os.path.isfile(ph_abs) else ph_rel,
+        width=1600,
+        height=900,
+        mode="placeholder",
+        source_kind="placeholder",
+        mtime=mtime,
+    )
+
+
+def resolve_hero_source(item) -> str:
+    """Wrapper kompatibilitas: kembalikan path file sumber hero (tanpa placeholder)."""
     if item is None:
         return ""
-    hero_img = (getattr(item, "hero_image", "") or "").strip()
-    if hero_img and resolve_path(hero_img):
-        return hero_img
-
-    cid = getattr(item, "id", None)
-    if cid:
-        for ext in (".jpg", ".jpeg", ".png", ".webp"):
-            cand_full = os.path.join(_HERO_DIR, f"{cid}{ext}")
-            if os.path.isfile(cand_full):
-                return cand_full
-
-    return (getattr(item, "gambar", "") or "").strip()
+    hero = resolve_hero_image(item, allow_main_fallback=True)
+    if hero and hero.source_kind != "placeholder":
+        return hero.path
+    return ""
 
 
 def get_hero_display_info(item) -> tuple[str, bool]:
-    """Kembalikan (src_aset_relatif, False) untuk HeroCarousel dari slide ter-cache.
-
-    Urutan sumber: hero_image -> assets/images/hero/{id}.<ext> -> gambar -> fallback Tumpal.
-    """
-    kat = getattr(item, "kategori", "default") if item else "default"
-    if item is None:
-        return get_placeholder_rel(kat), False
-
-    cid = getattr(item, "id", None)
-    src_candidate = resolve_hero_source(item)
-    if src_candidate and resolve_path(src_candidate):
-        rel_asset, _mode = get_or_build_hero_slide(src_candidate, cid)
-        if rel_asset:
-            return rel_asset, False
-
-    return get_placeholder_rel(kat), False
+    """Kembalikan (src_aset_relatif, use_blur_contain) untuk HeroCarousel."""
+    hero = resolve_hero_image(item, allow_main_fallback=True, prebuild_backdrop=True)
+    if hero is None:
+        return get_placeholder_rel("default"), False
+    return hero.src, (hero.mode == "blurred-backdrop")
 
 
 def ensure_missing_heroes(items: list | None = None) -> int:
-    """Pre-render cache slide hero dan file hero/{id}.jpg di background tanpa memblokir UI."""
+    """Pre-generate blurred backdrop ke assets/cache/hero/ di background tanpa memblokir UI."""
     if items is None:
         from services.content_service import get_all_konten
 
@@ -431,16 +742,10 @@ def ensure_missing_heroes(items: list | None = None) -> int:
 
     generated = 0
     for item in items:
-        cid = getattr(item, "id", None)
-        if not cid:
-            continue
-        src = resolve_hero_source(item)
-        if src and resolve_path(src):
-            gen_full = os.path.join(_HERO_DIR, f"{cid}.jpg")
-            if not os.path.isfile(gen_full):
-                if make_hero(src, cid):
-                    generated += 1
-            get_or_build_hero_slide(src, cid)
+        hero = resolve_hero_image(item, allow_main_fallback=False, prebuild_backdrop=False)
+        if hero and hero.mode == "blurred-backdrop":
+            if get_or_build_blurred_backdrop(hero.path, content_id=getattr(item, "id", None)):
+                generated += 1
     return generated
 
 

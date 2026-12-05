@@ -33,36 +33,28 @@ class TestHeroPipeline(unittest.TestCase):
         self.assertGreater(center_px[0], 180)
         self.assertLess(edge_px[0], 160)
 
-    def test_select_hero_items_diversity_and_summary_and_fallback(self) -> None:
+    def test_select_hero_items_hero_folder_and_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             paths = {}
             specs = [
-                ("sharp1", (1600, 900)),
-                ("sharp2", (1200, 1600)),
-                ("blur1", (800, 600)),
-                ("blur2", (500, 500)),
-                ("blur3", (640, 480)),
-                ("blur4", (700, 500)),
-                ("extra", (400, 300)),
+                ("1", (1600, 900)),
+                ("2", (1200, 1600)),
+                ("3", (800, 600)),
+                ("4", (500, 500)),
+                ("main_only", (640, 480)),
             ]
             for name, sz in specs:
                 p = os.path.join(tmp, f"{name}.jpg")
                 Image.new("RGB", sz, (100, 120, 140)).save(p, "JPEG")
                 paths[name] = p
 
-            corrupt_path = os.path.join(tmp, "corrupt.jpg")
-            with open(corrupt_path, "wb") as f:
-                f.write(b"not-a-valid-jpeg")
-
+            # 4 items with hero files in hero dir, 1 item with only main image
             items = [
-                SimpleNamespace(id=1, judul="A", kategori="sejarah", gambar=paths["sharp1"], hero_image=""),
-                SimpleNamespace(id=2, judul="B", kategori="sejarah", gambar=paths["sharp2"], hero_image=""),
-                SimpleNamespace(id=3, judul="C", kategori="tradisi", gambar=paths["blur1"], hero_image=""),
-                SimpleNamespace(id=4, judul="D", kategori="kesenian", gambar=paths["blur2"], hero_image=""),
-                SimpleNamespace(id=5, judul="E", kategori="makanan_khas", gambar=paths["blur3"], hero_image=""),
-                SimpleNamespace(id=6, judul="F", kategori="pakaian_adat", gambar=paths["blur4"], hero_image=""),
-                SimpleNamespace(id=7, judul="G", kategori="tradisi", gambar=paths["extra"], hero_image=""),
-                SimpleNamespace(id=8, judul="Corrupt", kategori="sejarah", gambar=corrupt_path, hero_image=""),
+                SimpleNamespace(id=1, judul="A", kategori="sejarah", gambar=paths["main_only"], hero_image=""),
+                SimpleNamespace(id=2, judul="B", kategori="sejarah", gambar=paths["main_only"], hero_image=""),
+                SimpleNamespace(id=3, judul="C", kategori="tradisi", gambar=paths["main_only"], hero_image=""),
+                SimpleNamespace(id=4, judul="D", kategori="kesenian", gambar=paths["main_only"], hero_image=""),
+                SimpleNamespace(id=5, judul="E", kategori="makanan_khas", gambar=paths["main_only"], hero_image=""),
             ]
 
             from services import image_service
@@ -70,18 +62,17 @@ class TestHeroPipeline(unittest.TestCase):
             orig_hero_dir = image_service._HERO_DIR
             image_service._HERO_DIR = tmp
             try:
-                selected, summary = select_hero_items(items=items, max_items=6, precache=False)
-                self.assertEqual(len(selected), 6)
-                # All 5 categories represented + 2nd slot from sejarah (sharp2=1600px)
-                self.assertEqual(
-                    summary,
-                    "hero: 6 used (2 sharp, 4 blurred-backdrop), 2 not featured",
-                )
+                slides, summary = select_hero_items(items=items, max_items=6, precache=False), None
+                selected, summary = slides[0], slides[1]
+                self.assertEqual([it.id for it in selected], [1, 2, 3, 4])
+                self.assertEqual(summary, "hero: 4 slides from hero folder, 0 fallback")
 
-                # Empty selection fallback (max_items=0 forces empty primary selection)
-                fb_selected, fb_summary = select_hero_items(items=items, max_items=0, precache=False)
-                self.assertEqual(len(fb_selected), 5)
-                self.assertTrue(fb_summary.endswith("(fallback)"))
+                # Fewer than 3 hero files -> fill up to 3 from main images
+                fb_selected, fb_summary = select_hero_items(
+                    items=[items[0], items[4]], max_items=6, precache=False
+                )
+                self.assertEqual([it.id for it in fb_selected], [1, 5])
+                self.assertEqual(fb_summary, "hero: 1 slides from hero folder, 1 fallback")
             finally:
                 image_service._HERO_DIR = orig_hero_dir
 
@@ -118,13 +109,13 @@ class TestHeroPipeline(unittest.TestCase):
                 ]
                 selected, summary = select_hero_items(items=items, max_items=6, precache=False)
                 self.assertEqual(len(selected), 2)
-                self.assertEqual(summary, "hero: 2 used (1 sharp, 1 blurred-backdrop), 0 not featured")
+                self.assertEqual(summary, "hero: 0 slides from hero folder, 2 fallback")
             finally:
                 image_service._IMAGES_DIR = orig_images_dir
                 image_service._HERO_DIR = orig_hero_dir
 
     def test_hero_folder_overrides_main_image(self):
-        """assets/images/hero/{id}.<ext> takes priority over item.gambar, while hero_image still wins."""
+        """assets/images/hero/{id}.<ext> (case-insensitive) takes priority over item.gambar, while hero_image still wins."""
         from services import image_service
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -134,7 +125,7 @@ class TestHeroPipeline(unittest.TestCase):
             os.makedirs(hero_dir, exist_ok=True)
 
             main_img = os.path.join(kat_dir, "main.jpg")
-            hero_folder_img = os.path.join(hero_dir, "99.jpg")
+            hero_folder_img = os.path.join(hero_dir, "99.JPG")
             explicit_hero_img = os.path.join(hero_dir, "custom_99.jpg")
             Image.new("RGB", (800, 600), (10, 20, 30)).save(main_img, "JPEG")
             Image.new("RGB", (1920, 1080), (40, 50, 60)).save(hero_folder_img, "JPEG")
@@ -147,7 +138,11 @@ class TestHeroPipeline(unittest.TestCase):
                 image_service._HERO_DIR = hero_dir
 
                 item_folder = SimpleNamespace(id=99, gambar=main_img, hero_image="")
-                self.assertEqual(image_service.resolve_hero_source(item_folder), os.path.abspath(hero_folder_img))
+                hero = image_service.resolve_hero_image(item_folder)
+                self.assertIsNotNone(hero)
+                self.assertEqual(hero.path, os.path.abspath(hero_folder_img))
+                self.assertEqual(hero.mode, "cover")
+                self.assertIn(str(int(hero.mtime * 1000)), hero.src)
 
                 item_explicit = SimpleNamespace(id=99, gambar=main_img, hero_image=explicit_hero_img)
                 self.assertEqual(image_service.resolve_hero_source(item_explicit), explicit_hero_img)

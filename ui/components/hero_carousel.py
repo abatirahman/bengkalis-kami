@@ -14,8 +14,10 @@ import threading
 import flet as ft
 from app.config import CAROUSEL_FADE_MS, CAROUSEL_INTERVAL_MS, KATEGORI_LABEL
 from services.image_service import (
+    HeroImage,
     build_tumpal_fallback,
-    get_hero_display_info,
+    get_or_build_blurred_backdrop,
+    resolve_hero_image,
 )
 from ui.components.tumpal import CornerOrnament, tumpal_hero_border
 from ui.theme.colors import (
@@ -55,8 +57,14 @@ class HeroCarousel(ft.Column):
         on_item_click=None,
         height: int = 520,
         win_width: int = 1280,
+        hero_images: list[HeroImage] | None = None,
     ):
         self._items = list(items or [])
+        self._hero_images = (
+            list(hero_images)
+            if hero_images is not None
+            else [resolve_hero_image(it, allow_main_fallback=True) for it in self._items]
+        )
         self._on_click = on_item_click
         self._idx = 0
         self._win_width = max(960, int(win_width))
@@ -235,7 +243,11 @@ class HeroCarousel(ft.Column):
         )
 
         stage_container = ft.Container(
-            content=ft.GestureDetector(content=stack, on_tap=self._on_tap),
+            content=ft.GestureDetector(
+                content=stack,
+                on_tap=self._on_tap,
+                on_tap_down=self._on_touch_pause,
+            ),
             height=self._stage_h,
             bgcolor=PRIMARY_TEAL,
             clip_behavior=ft.ClipBehavior.HARD_EDGE,
@@ -274,43 +286,91 @@ class HeroCarousel(ft.Column):
     def _make_image(self, idx: int) -> ft.Control:
         item = self._items[idx] if self._items else None
         kat = getattr(item, "kategori", "default")
-        src, use_blur_contain = get_hero_display_info(item)
+        hero = (
+            self._hero_images[idx]
+            if idx < len(self._hero_images) and self._hero_images[idx] is not None
+            else resolve_hero_image(item, allow_main_fallback=True)
+        )
+        src = hero.src
 
-        if use_blur_contain:
-            backdrop_img = ft.Image(
-                src=src,
-                fit=ft.BoxFit.COVER,
-                width=self._win_width,
-                height=self._stage_h,
-                error_content=build_tumpal_fallback(kat),
-                gapless_playback=True,
+        if hero.mode == "blurred-backdrop":
+            backdrop_src = hero.backdrop_src or get_or_build_blurred_backdrop(
+                hero.path, content_id=getattr(item, "id", None)
             )
-            blurred_bg = ft.Container(
-                content=backdrop_img,
-                width=self._win_width,
-                height=self._stage_h,
-                blur=ft.Blur(24, 24),
-                left=0,
-                top=0,
-                right=0,
-                bottom=0,
+            if backdrop_src:
+                bg_layer: ft.Control = ft.Image(
+                    src=backdrop_src,
+                    fit=ft.BoxFit.COVER,
+                    left=0,
+                    top=0,
+                    right=0,
+                    bottom=0,
+                    error_content=build_tumpal_fallback(kat),
+                    gapless_playback=True,
+                )
+            else:
+                bg_layer = ft.Stack(
+                    [
+                        ft.Container(
+                            content=ft.Image(
+                                src=src,
+                                fit=ft.BoxFit.COVER,
+                                expand=True,
+                                error_content=build_tumpal_fallback(kat),
+                                gapless_playback=True,
+                            ),
+                            left=0,
+                            top=0,
+                            right=0,
+                            bottom=0,
+                            blur=ft.Blur(30, 30),
+                        ),
+                        ft.Container(
+                            bgcolor=with_alpha("#000000", "66"),
+                            left=0,
+                            top=0,
+                            right=0,
+                            bottom=0,
+                        ),
+                    ],
+                    left=0,
+                    top=0,
+                    right=0,
+                    bottom=0,
+                )
+
+            # Hitung ukuran foreground CONTAIN tanpa upscale > 1.5x
+            max_fg_w = min(self._win_width * 0.86, max(1, hero.width) * 1.5)
+            max_fg_h = min(self._stage_h * 0.84, max(1, hero.height) * 1.5)
+            scale = min(
+                max_fg_w / max(1, hero.width),
+                max_fg_h / max(1, hero.height),
             )
-            tint = ft.Container(
-                bgcolor=with_alpha(PRIMARY_TEAL_DK, "55"),
-                left=0,
-                top=0,
-                right=0,
-                bottom=0,
-            )
-            fg_img = ft.Container(
+            fg_w = max(1, int(round(hero.width * scale)))
+            fg_h = max(1, int(round(hero.height * scale)))
+
+            fg_card = ft.Container(
                 content=ft.Image(
                     src=src,
                     fit=ft.BoxFit.CONTAIN,
-                    width=self._win_width,
-                    height=self._stage_h,
+                    width=fg_w,
+                    height=fg_h,
                     error_content=build_tumpal_fallback(kat),
                     gapless_playback=True,
                 ),
+                width=fg_w,
+                height=fg_h,
+                border_radius=16,
+                clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
+                shadow=ft.BoxShadow(
+                    spread_radius=2,
+                    blur_radius=24,
+                    color=with_alpha("#000000", "88"),
+                    offset=ft.Offset(0, 8),
+                ),
+            )
+            fg_layer = ft.Container(
+                content=fg_card,
                 alignment=ft.Alignment.CENTER,
                 left=0,
                 top=0,
@@ -318,23 +378,33 @@ class HeroCarousel(ft.Column):
                 bottom=0,
             )
             inner: ft.Control = ft.Stack(
-                [blurred_bg, tint, fg_img],
-                width=self._win_width,
+                [bg_layer, fg_layer],
+                width=float("inf"),
                 height=self._stage_h,
+            )
+        elif hero.mode == "cover":
+            inner = ft.Image(
+                src=src,
+                fit=ft.BoxFit.COVER,
+                align=ft.Alignment(0.0, -0.4),
+                width=float("inf"),
+                height=self._stage_h,
+                error_content=build_tumpal_fallback(kat),
+                gapless_playback=True,
             )
         else:
             inner = ft.Image(
                 src=src,
                 fit=ft.BoxFit.COVER,
-                width=self._win_width,
+                width=float("inf"),
                 height=self._stage_h,
                 error_content=build_tumpal_fallback(kat),
                 gapless_playback=True,
             )
 
         return ft.Container(
-            key=f"hero-{idx}-{id(item)}",
-            width=self._win_width,
+            key=f"hero-{idx}-{getattr(item, 'id', id(item))}-{hero.mtime}",
+            width=float("inf"),
             height=self._stage_h,
             bgcolor=PRIMARY_TEAL,
             content=inner,
@@ -373,7 +443,7 @@ class HeroCarousel(ft.Column):
     # ── Lifecycle
     def did_mount(self):
         self._alive = True
-        if len(self._items) > 1:
+        if len(self._items) > 1 and self._timer is None:
             self._schedule()
 
     def will_unmount(self):
@@ -381,6 +451,10 @@ class HeroCarousel(ft.Column):
         self._cancel()
 
     # ── Navigasi
+    def _on_touch_pause(self, _=None):
+        """Reset timer auto-advance saat pengguna menyentuh area carousel."""
+        if self._alive and len(self._items) > 1:
+            self._schedule()
     def _prev(self, _=None):
         if self._items:
             self._go((self._idx - 1) % len(self._items))

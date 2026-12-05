@@ -1,11 +1,11 @@
 """ui/pages/home.py – Halaman Beranda: Hero Carousel + Bento Grid + 5 Kartu Kategori Berfoto."""
 from __future__ import annotations
 import flet as ft
-from app.config import KATEGORI_DESC, KATEGORI_LABEL
+from app.config import HERO_MAX_ITEMS, KATEGORI_DESC, KATEGORI_LABEL
 from services.content_service import (
     get_all_konten,
     get_featured,
-    get_hero_featured,
+    get_hero_slides,
     get_hitung,
 )
 from services.image_service import resolve_path
@@ -82,10 +82,11 @@ def build_home(page: ft.Page, router) -> ft.Column:
     win_h = int(page.window.height or page.height or 720)
     inner_w = max(640, win_w - 2 * _PAD_X)
 
-    # ── 1. Hero Carousel (maks 6 slide, sharp >= 1200px atau blurred-backdrop < 1200px)
-    hero_items = get_hero_featured(max_items=6)
+    # ── 1. Hero Carousel (maks HERO_MAX_ITEMS slide, cover >= 1200px atau blurred-backdrop < 1200px)
+    hero_slides = get_hero_slides(max_items=HERO_MAX_ITEMS)
     carousel = HeroCarousel(
-        items=hero_items,
+        items=[it for it, _ in hero_slides],
+        hero_images=[h for _, h in hero_slides],
         on_item_click=lambda item: router.go_detail(item),
         height=max(460, min(580, int(win_h * 0.65))),
         win_width=win_w,
