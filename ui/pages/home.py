@@ -78,17 +78,22 @@ def build_home(page: ft.Page, router) -> ft.Column:
     """Bangun konten halaman Beranda (ft.Column; scroll ada di luar)."""
     featured = get_featured(10)
     hitung = get_hitung()
-    win_w = int(page.window.width or page.width or 1280)
-    win_h = int(page.window.height or page.height or 720)
+    win_w = int(page.width or page.window.width or 1280)
+    win_h = int(page.height or page.window.height or 720)
     inner_w = max(640, win_w - 2 * _PAD_X)
 
-    # ── 1. Hero Carousel (maks HERO_MAX_ITEMS slide, cover >= 1200px atau blurred-backdrop < 1200px)
+    # ── 1. Hero Carousel (maks HERO_MAX_ITEMS slide, framed photo split hero)
     hero_slides = get_hero_slides(max_items=HERO_MAX_ITEMS)
+    hero_h = (
+        max(580, min(820, int(win_h * 0.72)))
+        if win_w < 1000
+        else max(460, min(820, int(win_h * 0.65)))
+    )
     carousel = HeroCarousel(
         items=[it for it, _ in hero_slides],
         hero_images=[h for _, h in hero_slides],
         on_item_click=lambda item: router.go_detail(item),
-        height=max(460, min(580, int(win_h * 0.65))),
+        height=hero_h,
         win_width=win_w,
     )
 

@@ -19,7 +19,6 @@ from app.config import (
     ASSETS_DIR,
     HERO_CACHE_DIR,
     HERO_DIR,
-    HERO_MIN_SHARP_EDGE,
     KATEGORI_LIST,
     ROOT_DIR,
 )
@@ -215,163 +214,24 @@ def is_ratio_far_from_16_9(w: int, h: int) -> bool:
     return ratio < 1.32 or ratio > 2.45
 
 
-def compose_hero_image(
-    im: Image.Image,
-    sharp_threshold: int = HERO_MIN_SHARP_EDGE,
-) -> tuple[Image.Image, str]:
-    """Komposisi slide hero 1920x1080 dari objek PIL Image.
+def compute_hero_frame_size(
+    img_w: int,
+    img_h: int,
+    avail_w: float,
+    avail_h: float,
+    max_upscale: float = 1.5,
+) -> tuple[int, int]:
+    """Hitung ukuran bingkai foto hero mempertahankan rasio aspek asli.
 
-    - Menerapkan EXIF-transpose dan konversi ke RGB terlebih dahulu.
-    - Jika sisi terpanjang >= sharp_threshold (1200px): ImageOps.fit ke 1920x1080
-      dengan centering=(0.5, 0.3) -> mode 'sharp'.
-    - Jika sisi terpanjang < sharp_threshold: latar belakang gambar sama di-scale COVER
-      ke 1920x1080 + GaussianBlur(radius=30) + digelapkan 40%, lalu gambar asli di tengah
-      dengan CONTAIN (maks upscale 1.5x), sudut membulat & bayangan halus -> mode 'blurred-backdrop'.
+    - Fit di dalam (avail_w, avail_h) tanpa letterbox di dalam bingkai.
+    - Tidak pernah upscale melebihi `max_upscale` (1.5x) dari ukuran piksel asli.
     """
-    transposed = ImageOps.exif_transpose(im)
-    if transposed.mode in ("RGBA", "LA") or (
-        transposed.mode == "P" and "transparency" in transposed.info
-    ):
-        base = Image.new("RGB", transposed.size, _TEAL_DK)
-        rgba = transposed.convert("RGBA")
-        base.paste(rgba, mask=rgba.split()[3])
-        im_rgb = base
-    else:
-        im_rgb = transposed.convert("RGB")
-
-    w, h = im_rgb.size
-    long_edge = max(w, h)
-    target_w, target_h = 1920, 1080
-
-    if long_edge >= sharp_threshold:
-        fitted = ImageOps.fit(
-            im_rgb,
-            (target_w, target_h),
-            method=Image.Resampling.LANCZOS,
-            centering=(0.5, 0.3),
-        )
-        return fitted, "sharp"
-
-    # Blurred-backdrop untuk gambar resolusi rendah (<1200px)
-    bg = ImageOps.fit(
-        im_rgb,
-        (target_w, target_h),
-        method=Image.Resampling.LANCZOS,
-        centering=(0.5, 0.5),
-    )
-    bg = bg.filter(ImageFilter.GaussianBlur(radius=30))
-    black = Image.new("RGB", (target_w, target_h), (0, 0, 0))
-    bg = Image.blend(bg, black, 0.40)
-
-    # Foreground CONTAIN tanpa upscaling melebihi 1.5x
-    max_fg_w = int(target_w * 0.86)
-    max_fg_h = int(target_h * 0.84)
-    scale = min(max_fg_w / max(1, w), max_fg_h / max(1, h), 1.5)
-    fg_w = max(1, int(round(w * scale)))
-    fg_h = max(1, int(round(h * scale)))
-    fg = im_rgb.resize((fg_w, fg_h), Image.Resampling.LANCZOS)
-
-    # Mask sudut membulat pada foreground
-    radius = min(24, max(8, min(fg_w, fg_h) // 16))
-    mask = Image.new("L", (fg_w, fg_h), 0)
-    mask_draw = ImageDraw.Draw(mask)
-    mask_draw.rounded_rectangle([(0, 0), (fg_w - 1, fg_h - 1)], radius=radius, fill=255)
-
-    # Bayangan halus di belakang foreground
-    canvas_rgba = bg.convert("RGBA")
-    pad_s = 36
-    shadow_box = Image.new("RGBA", (fg_w + pad_s * 2, fg_h + pad_s * 2), (0, 0, 0, 0))
-    sh_draw = ImageDraw.Draw(shadow_box)
-    sh_draw.rounded_rectangle(
-        [(pad_s, pad_s + 8), (pad_s + fg_w - 1, pad_s + fg_h + 7)],
-        radius=radius,
-        fill=(0, 0, 0, 145),
-    )
-    shadow_box = shadow_box.filter(ImageFilter.GaussianBlur(radius=18))
-
-    fg_x = (target_w - fg_w) // 2
-    fg_y = (target_h - fg_h) // 2
-    canvas_rgba.alpha_composite(shadow_box, dest=(fg_x - pad_s, fg_y - pad_s))
-
-    fg_rgba = fg.convert("RGBA")
-    fg_rgba.putalpha(mask)
-    canvas_rgba.alpha_composite(fg_rgba, dest=(fg_x, fg_y))
-
-    return canvas_rgba.convert("RGB"), "blurred-backdrop"
-
-
-def make_hero(
-    src_path: str | None,
-    content_id: int,
-    sharp_threshold: int = HERO_MIN_SHARP_EDGE,
-) -> str | None:
-    """Buat gambar hero 1920x1080 dan simpan ke assets/images/hero/{content_id}.jpg."""
-    if not src_path or not content_id:
-        return None
-    p = resolve_path(src_path)
-    if not p:
-        return None
-    os.makedirs(_HERO_DIR, exist_ok=True)
-    out_full = os.path.join(_HERO_DIR, f"{content_id}.jpg")
-    try:
-        with Image.open(p) as im:
-            im.load()
-            composed, _mode = compose_hero_image(im, sharp_threshold=sharp_threshold)
-            composed.save(out_full, "JPEG", quality=88, optimize=True)
-        return f"assets/images/hero/{content_id}.jpg"
-    except Exception as exc:
-        log.debug("Gagal membuat gambar hero untuk konten id=%s (%s): %s", content_id, p, exc)
-        return None
-
-
-_hero_slide_cache: dict[tuple[str, float, int], tuple[str, str]] = {}
-
-
-def get_or_build_hero_slide(
-    src_path: str | None,
-    content_id: int | None,
-    sharp_threshold: int = HERO_MIN_SHARP_EDGE,
-) -> tuple[str | None, str]:
-    """Kembalikan (asset_rel_path, mode) untuk slide hero dari cache atau render sekali."""
-    p = resolve_path(src_path)
-    if not p:
-        return None, "missing"
-    try:
-        mtime = os.path.getmtime(p)
-    except OSError:
-        return None, "missing"
-
-    cache_key = (p, mtime, sharp_threshold)
-    with _cache_lock:
-        hit = _hero_slide_cache.get(cache_key)
-    if hit is not None:
-        cached_disk = os.path.join(ASSETS_DIR, hit[0].replace("/", os.sep))
-        if os.path.isfile(cached_disk):
-            return hit
-
-    try:
-        with Image.open(p) as im:
-            im.load()
-            w, h = ImageOps.exif_transpose(im).size
-            mode = "sharp" if max(w, h) >= sharp_threshold else "blurred-backdrop"
-            sig = hashlib.sha1(f"{p}:{mtime}:{sharp_threshold}".encode()).hexdigest()[:12]
-            cid_part = f"{content_id}_" if content_id else ""
-            fname = f"{cid_part}{sig}.jpg"
-            os.makedirs(_HERO_CACHE_DIR, exist_ok=True)
-            out_full = os.path.join(_HERO_CACHE_DIR, fname)
-            if not os.path.isfile(out_full):
-                composed, mode = compose_hero_image(im, sharp_threshold=sharp_threshold)
-                composed.save(out_full, "JPEG", quality=88, optimize=True)
-            rel_asset = f"images/hero/_cache/{fname}"
-    except Exception as exc:
-        log.debug("Gagal merender slide hero '%s': %s", p, exc)
-        return None, "corrupt"
-
-    with _cache_lock:
-        if len(_hero_slide_cache) >= _MAX_CACHE_ITEMS:
-            _hero_slide_cache.pop(next(iter(_hero_slide_cache)))
-        _hero_slide_cache[cache_key] = (rel_asset, mode)
-    return rel_asset, mode
+    w = max(1, int(img_w))
+    h = max(1, int(img_h))
+    max_w = min(max(1.0, float(avail_w)), w * max_upscale)
+    max_h = min(max(1.0, float(avail_h)), h * max_upscale)
+    scale = min(max_w / w, max_h / h)
+    return max(1, int(round(w * scale))), max(1, int(round(h * scale)))
 
 
 def copy_hero_image_to_assets(src_path: str) -> str:
@@ -483,7 +343,7 @@ def get_or_build_blurred_backdrop(
     src_path: str,
     content_id: int | None = None,
 ) -> str | None:
-    """Pre-generate backdrop blur (GaussianBlur=30 + darken 40%) ke assets/cache/hero/."""
+    """Pre-generate backdrop blur (GaussianBlur=30 + darken ~55%) ke assets/cache/hero/."""
     p = resolve_path(src_path)
     if not p:
         return None
@@ -501,9 +361,10 @@ def get_or_build_blurred_backdrop(
             return hit
 
     try:
-        sig = hashlib.sha1(f"{p}:{mtime}:blur30".encode()).hexdigest()[:12]
+        mtime_ms = int(mtime * 1000)
+        sig = hashlib.sha1(f"{p}:{mtime}:blur30_d55".encode()).hexdigest()[:12]
         cid_part = f"{content_id}_" if content_id else ""
-        fname = f"bg_{cid_part}{sig}.jpg"
+        fname = f"bg_{cid_part}{sig}_{mtime_ms}.jpg"
         os.makedirs(_HERO_CACHE_DIR, exist_ok=True)
         out_full = os.path.join(_HERO_CACHE_DIR, fname)
         if not os.path.isfile(out_full):
@@ -521,13 +382,13 @@ def get_or_build_blurred_backdrop(
                     im_rgb = transposed.convert("RGB")
                 bg = ImageOps.fit(
                     im_rgb,
-                    (1920, 1080),
+                    (1280, 720),
                     method=Image.Resampling.LANCZOS,
                     centering=(0.5, 0.5),
                 )
                 bg = bg.filter(ImageFilter.GaussianBlur(radius=30))
-                black = Image.new("RGB", (1920, 1080), (0, 0, 0))
-                bg = Image.blend(bg, black, 0.40)
+                tint = Image.new("RGB", (1280, 720), _TEAL_DK)
+                bg = Image.blend(bg, tint, 0.55)
                 bg.save(out_full, "JPEG", quality=85, optimize=True)
         abs_assets = os.path.abspath(ASSETS_DIR)
         try:
@@ -553,7 +414,6 @@ def _build_hero_image(
     abs_path: str,
     source_kind: str,
     content_id: int | None,
-    sharp_threshold: int = HERO_MIN_SHARP_EDGE,
     prebuild_backdrop: bool = False,
 ) -> HeroImage | None:
     dims = get_image_dimensions(abs_path)
@@ -569,17 +429,18 @@ def _build_hero_image(
     except OSError:
         return None
     w, h = dims
-    mode = "cover" if max(w, h) >= sharp_threshold else "blurred-backdrop"
     src = _to_hero_asset_src(abs_path, mtime)
-    backdrop_src = None
-    if mode == "blurred-backdrop" and prebuild_backdrop:
-        backdrop_src = get_or_build_blurred_backdrop(abs_path, content_id=content_id)
+    backdrop_src = (
+        get_or_build_blurred_backdrop(abs_path, content_id=content_id)
+        if prebuild_backdrop
+        else None
+    )
     return HeroImage(
         path=abs_path,
         src=src,
         width=w,
         height=h,
-        mode=mode,
+        mode="framed",
         source_kind=source_kind,
         mtime=mtime,
         backdrop_src=backdrop_src,
@@ -589,14 +450,13 @@ def _build_hero_image(
 def resolve_hero_image(
     content,
     allow_main_fallback: bool = True,
-    sharp_threshold: int = HERO_MIN_SHARP_EDGE,
     prebuild_backdrop: bool = False,
 ) -> HeroImage | None:
     """Resolver tunggal gambar Hero Carousel:
     1. DB field hero_image jika ada dan file eksis
-    2. assets/images/hero/{content_id}.{jpg,jpeg,png,webp} (case-insensitive ext)
-    3. Fallback terakhir ke gambar utama konten jika allow_main_fallback=True
-    4. Placeholder Tumpal jika allow_main_fallback=True dan tidak ada gambar valid
+    2. assets/images/hero/{content_id}.{jpg,jpeg,png,webp} (opsional override)
+    3. Gambar utama konten jika allow_main_fallback=True
+    4. Placeholder Tumpal jika allow_main_fallback=True dan file tidak ada
     """
     if content is None:
         if not allow_main_fallback:
@@ -617,7 +477,7 @@ def resolve_hero_image(
     cid = getattr(content, "id", None)
     kat = getattr(content, "kategori", "default") or "default"
 
-    # 1. DB field hero_image
+    # 1. DB field hero_image (opsional)
     hero_img = (getattr(content, "hero_image", "") or "").strip()
     if hero_img:
         resolved = resolve_path(hero_img)
@@ -626,7 +486,6 @@ def resolve_hero_image(
                 resolved,
                 "hero_image",
                 cid,
-                sharp_threshold=sharp_threshold,
                 prebuild_backdrop=prebuild_backdrop,
             )
             if built:
@@ -640,14 +499,13 @@ def resolve_hero_image(
                 tried,
             )
 
-    # 2. assets/images/hero/{content_id}.{jpg,jpeg,png,webp}
+    # 2. assets/images/hero/{content_id}.{jpg,jpeg,png,webp} (opsional override)
     folder_file = find_hero_folder_file(cid)
     if folder_file:
         built = _build_hero_image(
             folder_file,
             "hero_folder",
             cid,
-            sharp_threshold=sharp_threshold,
             prebuild_backdrop=prebuild_backdrop,
         )
         if built:
@@ -656,42 +514,31 @@ def resolve_hero_image(
     if not allow_main_fallback:
         return None
 
-    # 3. Fallback terakhir: gambar utama konten
-    expected_hero = os.path.abspath(os.path.join(_HERO_DIR, f"{cid}.jpg")) if cid else "<tanpa-id>"
+    # 3. Gambar utama konten
     main_img = (getattr(content, "gambar", "") or "").strip()
     if main_img:
         resolved_main = resolve_path(main_img)
         if resolved_main:
             built = _build_hero_image(
                 resolved_main,
-                "main_fallback",
+                "main",
                 cid,
-                sharp_threshold=sharp_threshold,
                 prebuild_backdrop=prebuild_backdrop,
             )
             if built:
-                _warn_once(
-                    f"fallback_main:{cid}",
-                    "File hero tidak ditemukan (%s) untuk id=%s; fallback ke gambar utama %s",
-                    expected_hero,
-                    cid,
-                    resolved_main,
-                )
                 return built
         else:
             tried_main = main_img if os.path.isabs(main_img) else os.path.abspath(os.path.join(ROOT_DIR, main_img))
             _warn_once(
                 f"missing_main:{cid}:{tried_main}",
-                "File hero (%s) & gambar utama (%s) untuk id=%s tidak ditemukan",
-                expected_hero,
-                tried_main,
+                "File gambar utama untuk id=%s tidak ditemukan: %s",
                 cid,
+                tried_main,
             )
     else:
         _warn_once(
-            f"missing_hero_only:{cid}",
-            "File hero tidak ditemukan (%s) untuk id=%s dan gambar utama kosong",
-            expected_hero,
+            f"missing_main_empty:{cid}",
+            "Gambar utama untuk id=%s kosong; menggunakan placeholder Tumpal",
             cid,
         )
 
@@ -721,11 +568,11 @@ def resolve_hero_source(item) -> str:
 
 
 def get_hero_display_info(item) -> tuple[str, bool]:
-    """Kembalikan (src_aset_relatif, use_blur_contain) untuk HeroCarousel."""
+    """Kembalikan (src_aset_relatif, True) untuk HeroCarousel."""
     hero = resolve_hero_image(item, allow_main_fallback=True, prebuild_backdrop=True)
     if hero is None:
         return get_placeholder_rel("default"), False
-    return hero.src, (hero.mode == "blurred-backdrop")
+    return hero.src, hero.mode != "placeholder"
 
 
 def ensure_missing_heroes(items: list | None = None) -> int:
@@ -742,8 +589,8 @@ def ensure_missing_heroes(items: list | None = None) -> int:
 
     generated = 0
     for item in items:
-        hero = resolve_hero_image(item, allow_main_fallback=False, prebuild_backdrop=False)
-        if hero and hero.mode == "blurred-backdrop":
+        hero = resolve_hero_image(item, allow_main_fallback=True, prebuild_backdrop=False)
+        if hero and hero.mode != "placeholder":
             if get_or_build_blurred_backdrop(hero.path, content_id=getattr(item, "id", None)):
                 generated += 1
     return generated

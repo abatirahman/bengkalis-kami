@@ -19,7 +19,6 @@ from services.image_service import (
     copy_hero_image_to_assets,
     copy_image_to_category,
     get_image_dimensions,
-    make_hero,
     resolve_path,
 )
 
@@ -166,28 +165,25 @@ def _order_hero_candidates(items: list[Any], hero_order: list[int]) -> list[Any]
 def select_hero_slides(
     items: list[Any] | None = None,
     max_items: int | None = None,
-    sharp_threshold: int | None = None,
     precache: bool = True,
 ) -> tuple[list[tuple[Any, Any]], str]:
-    """Bangun daftar slide Hero Carousel dari folder hero (dengan fallback minimal 3 slide).
+    """Bangun daftar slide Hero Carousel hingga HERO_MAX_ITEMS dengan variasi kategori.
 
-    - Memprioritaskan item yang memiliki file hero (`hero_image` DB atau `assets/images/hero/{id}.<ext>`),
-      diurutkan berdasarkan `HERO_ORDER` lalu `id`, maksimal `HERO_MAX_ITEMS` (default 6).
-    - Jika kurang dari 3 item memiliki file hero, isi kekurangannya dari gambar utama konten
-      (hingga minimal 3 atau sebanyak item yang tersedia) agar carousel tidak pernah kosong.
-    - Tidak pernah membuang slide karena resolusi.
+    - Mengutamakan keberagaman kategori (round-robin antar kategori) serta urutan HERO_ORDER.
+    - Memakai gambar utama konten langsung (atau assets/images/hero/{id}.<ext> jika ada).
+    - Tidak pernah membuang slide karena resolusi; fallback ke placeholder Tumpal bila file hilang.
     """
     global _last_hero_signature
-    from app.config import HERO_MAX_ITEMS, HERO_MIN_SHARP_EDGE, HERO_ORDER, KATEGORI_LIST, ROOT_DIR
+    from app.config import HERO_MAX_ITEMS, HERO_ORDER, KATEGORI_LIST, ROOT_DIR
     from services.image_service import (
         HeroImage,
+        compute_hero_frame_size,
         ensure_missing_heroes,
         get_or_build_blurred_backdrop,
         resolve_hero_image,
     )
 
     limit = HERO_MAX_ITEMS if max_items is None else max_items
-    threshold = HERO_MIN_SHARP_EDGE if sharp_threshold is None else sharp_threshold
     if items is None:
         all_items: list[Any] = []
         for kat in KATEGORI_LIST:
@@ -195,58 +191,90 @@ def select_hero_slides(
     else:
         all_items = list(items)
 
-    ordered = _order_hero_candidates(all_items, list(HERO_ORDER))
+    order_set = set(HERO_ORDER)
+    ordered_explicit = _order_hero_candidates(
+        [it for it in all_items if getattr(it, "id", None) in order_set],
+        list(HERO_ORDER),
+    )
+
+    # Resolusi HeroImage untuk semua kandidat agar tidak pernah skip resolusi & bisa prioritas non-placeholder
+    resolved_map: dict[int, HeroImage] = {}
+    for it in all_items:
+        hero = resolve_hero_image(it, allow_main_fallback=True, prebuild_backdrop=False)
+        if hero is not None:
+            resolved_map[id(it)] = hero
+
     selected_slides: list[tuple[Any, HeroImage]] = []
     used_item_ids: set[int] = set()
 
-    # Pass 1: hanya item yang punya file hero (hero_image DB atau assets/images/hero/{id}.<ext>)
+    def _add_item(it: Any) -> bool:
+        if id(it) in used_item_ids or (limit > 0 and len(selected_slides) >= limit):
+            return False
+        h = resolved_map.get(id(it))
+        if h is None:
+            return False
+        selected_slides.append((it, h))
+        used_item_ids.add(id(it))
+        return True
+
     if limit > 0:
-        for item in ordered:
-            hero = resolve_hero_image(
-                item,
-                allow_main_fallback=False,
-                sharp_threshold=threshold,
-                prebuild_backdrop=False,
-            )
-            if hero is not None:
-                selected_slides.append((item, hero))
-                used_item_ids.add(id(item))
+        for it in ordered_explicit:
+            _add_item(it)
+            if len(selected_slides) >= limit:
+                break
+
+    if limit > 0 and len(selected_slides) < limit:
+        # Kelompokkan sisa item per kategori, urutkan: hero override -> foto asli -> placeholder, lalu id
+        by_kat: dict[str, list[Any]] = {}
+        for it in all_items:
+            if id(it) in used_item_ids:
+                continue
+            kat = getattr(it, "kategori", "") or "default"
+            by_kat.setdefault(kat, []).append(it)
+
+        def _item_rank(it: Any) -> tuple[int, int]:
+            h = resolved_map.get(id(it))
+            if h is None or h.source_kind == "placeholder":
+                tier = 2
+            elif h.source_kind in ("hero_image", "hero_folder"):
+                tier = 0
+            else:
+                tier = 1
+            return (tier, getattr(it, "id", 0) or 0)
+
+        for kat_items in by_kat.values():
+            kat_items.sort(key=_item_rank)
+
+        kat_order = [k for k in KATEGORI_LIST if k in by_kat] + [
+            k for k in by_kat if k not in KATEGORI_LIST
+        ]
+        idx_per_kat = {k: 0 for k in kat_order}
+        progressed = True
+        while len(selected_slides) < limit and progressed:
+            progressed = False
+            for k in kat_order:
                 if len(selected_slides) >= limit:
                     break
+                lst = by_kat[k]
+                pos = idx_per_kat[k]
+                if pos < len(lst):
+                    _add_item(lst[pos])
+                    idx_per_kat[k] = pos + 1
+                    progressed = True
 
-    # Pass 2: jika < 3 slide dari folder hero, isi dari gambar utama / placeholder
-    min_target = min(limit, 3) if limit > 0 else 0
-    if len(selected_slides) < min_target:
-        for item in ordered:
-            if id(item) in used_item_ids:
-                continue
-            hero = resolve_hero_image(
-                item,
-                allow_main_fallback=True,
-                sharp_threshold=threshold,
-                prebuild_backdrop=False,
-            )
-            if hero is not None:
-                selected_slides.append((item, hero))
-                used_item_ids.add(id(item))
-                if len(selected_slides) >= min_target:
-                    break
+    if not selected_slides:
+        ph = resolve_hero_image(None, allow_main_fallback=True)
+        if ph is not None:
+            selected_slides.append((None, ph))
 
-    # Jika masih kosong sama sekali (mis. max_items=0 atau semua item tanpa gambar), jaga agar tidak kosong
-    if not selected_slides and ordered:
-        for item in ordered[:3]:
-            hero = resolve_hero_image(
-                item,
-                allow_main_fallback=True,
-                sharp_threshold=threshold,
-                prebuild_backdrop=False,
-            )
-            if hero is not None:
-                selected_slides.append((item, hero))
-
-    hero_cnt = sum(1 for _, h in selected_slides if h.source_kind in ("hero_image", "hero_folder"))
-    fallback_cnt = len(selected_slides) - hero_cnt
-    summary = f"hero: {hero_cnt} slides from hero folder, {fallback_cnt} fallback"
+    cats = {getattr(it, "kategori", None) for it, _ in selected_slides if it is not None}
+    override_cnt = sum(1 for _, h in selected_slides if h.source_kind in ("hero_image", "hero_folder"))
+    ph_cnt = sum(1 for _, h in selected_slides if h.source_kind == "placeholder")
+    main_cnt = len(selected_slides) - override_cnt - ph_cnt
+    summary = (
+        f"hero: {len(selected_slides)} slides ({len(cats)} categories, "
+        f"{override_cnt} override, {main_cnt} main, {ph_cnt} placeholder)"
+    )
 
     sig = tuple(
         (getattr(it, "id", None), h.path, h.mtime, h.mode, h.source_kind)
@@ -260,19 +288,19 @@ def select_hero_slides(
                 rel_path = os.path.relpath(hero.path, ROOT_DIR).replace("\\", "/")
             except ValueError:
                 rel_path = hero.path
+            fw, fh = compute_hero_frame_size(hero.width, hero.height, 540, 340)
             lines.append(
                 f"hero[{idx}] id={getattr(item, 'id', None)} -> {rel_path} "
-                f"({hero.width}x{hero.height}, mode={hero.mode})"
+                f"({hero.width}x{hero.height}, frame={fw}x{fh})"
             )
         lines.append(summary)
         log.info("\n".join(lines))
 
-    # Pre-generate blurred-backdrop di background thread agar tidak memblokir UI
+    # Pre-generate blurred backdrop di background thread agar tidak memblokir UI
     if precache and selected_slides:
-        blur_slides = [(it, h) for it, h in selected_slides if h.mode == "blurred-backdrop"]
-        if blur_slides:
-            # Siapkan slide pertama jika ia blurred-backdrop agar langsung tampil
-            if selected_slides[0][1].mode == "blurred-backdrop":
+        real_slides = [(it, h) for it, h in selected_slides if h.mode != "placeholder"]
+        if real_slides:
+            if selected_slides[0][1].mode != "placeholder":
                 first_it, first_h = selected_slides[0]
                 bg_src = get_or_build_blurred_backdrop(
                     first_h.path, content_id=getattr(first_it, "id", None)
@@ -291,13 +319,14 @@ def select_hero_slides(
                             backdrop_src=bg_src,
                         ),
                     )
-            rest_items = [it for it, _ in blur_slides]
-            threading.Thread(
-                target=ensure_missing_heroes,
-                args=(rest_items,),
-                name="hero-backdrop-precache",
-                daemon=True,
-            ).start()
+            rest_items = [it for it, _ in real_slides if it is not None]
+            if rest_items:
+                threading.Thread(
+                    target=ensure_missing_heroes,
+                    args=(rest_items,),
+                    name="hero-backdrop-precache",
+                    daemon=True,
+                ).start()
 
     return selected_slides, summary
 
@@ -305,14 +334,12 @@ def select_hero_slides(
 def select_hero_items(
     items: list[Any] | None = None,
     max_items: int | None = None,
-    sharp_threshold: int | None = None,
     precache: bool = True,
 ) -> tuple[list[Any], str]:
     """Wrapper kompatibilitas: kembalikan (list_item, summary)."""
     slides, summary = select_hero_slides(
         items=items,
         max_items=max_items,
-        sharp_threshold=sharp_threshold,
         precache=precache,
     )
     return [it for it, _ in slides], summary
@@ -468,8 +495,6 @@ def create_konten(
     )
     db = get_db()
     db.tambah(obj)
-    if cover and obj.id:
-        make_hero(cover, obj.id)
     clear_cache()
     return obj
 
@@ -533,8 +558,6 @@ def update_konten(
             cur.close()
 
     db.ubah(obj)
-    if cover and obj.id:
-        make_hero(cover, obj.id)
     clear_cache()
     return obj
 

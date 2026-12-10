@@ -37,6 +37,7 @@ class Router:
         self._idle_guard = None
         self._admin_login_overlay = None
         self._last_cols = self._cols()
+        self._last_hero_bp = self._hero_bp()
 
     def set_idle_guard(self, guard) -> None:
         self._idle_guard = guard
@@ -56,8 +57,13 @@ class Router:
     def _cols(self) -> int:
         from ui.components.bento_grid import columns_for
 
-        w = int(self.page.window.width or self.page.width or 1280)
+        w = int(self.page.width or self.page.window.width or 1280)
         return columns_for(w - 96)
+
+    def _hero_bp(self) -> tuple[bool, int, int]:
+        w = int(self.page.width or self.page.window.width or 1280)
+        h = int(self.page.height or self.page.window.height or 720)
+        return (w < 1000, w // 200, h // 150)
 
     # ── Navigasi utama
     def go_home(self) -> None:
@@ -130,9 +136,12 @@ class Router:
         self._navigate(key, **kwargs)
 
     def on_resize(self) -> None:
-        """Rebuild halaman bila jumlah kolom grid berubah (breakpoint)."""
+        """Rebuild halaman bila jumlah kolom grid atau breakpoint hero berubah."""
         cols = self._cols()
-        if cols != self._last_cols and not self.is_admin_route:
+        hero_bp = self._hero_bp()
+        if (cols != self._last_cols or hero_bp != self._last_hero_bp) and not self.is_admin_route:
+            self._last_cols = cols
+            self._last_hero_bp = hero_bp
             self.refresh()
 
     # ── Internal
@@ -168,6 +177,7 @@ class Router:
 
         self._current = (key, kwargs)
         self._last_cols = self._cols()
+        self._last_hero_bp = self._hero_bp()
 
         self._sync_top_bar(key, kwargs)
 
